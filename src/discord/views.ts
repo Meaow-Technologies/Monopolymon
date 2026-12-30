@@ -1,0 +1,1060 @@
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  ModalBuilder,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+} from "discord.js";
+import {
+  BOARD_SPACES,
+  calculateRent,
+  createRulesConfig,
+  evaluateTradeBalance,
+  FINANCE_RENT_BY_COUNT,
+  formatRulesSummary,
+  getActiveElapsedMinutes,
+  getAuctionOpeningBid,
+  getCompany,
+  getCurrentPlayer,
+  getNetWorth,
+  getPlayer,
+  getRentTaxRate,
+  getUnmortgageCost,
+  INDUSTRY_MULTIPLIER_BOTH,
+  INDUSTRY_MULTIPLIER_ONE,
+  isSalaryActive,
+  PROPERTY_GROUPS,
+  type CompanySpace,
+  type GameState,
+} from "../engine/index.js";
+import { getBoardTheme, renderBoardPng, type BoardThemeId } from "../render/index.js";
+import type { RuleTopicId } from "./commands.js";
+import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
+
+export const TOKEN_EMOJIS = ["◆", "★", "♛", "⬡", "🛡"] as const;
+
+export interface RenderedMessage {
+  embeds: EmbedBuilder[];
+  components: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>>;
+  files?: AttachmentBuilder[];
+}
+
+function formatMoney(n: number): string {
+  return `$${n.toLocaleString()}`;
+}
+
+function parseHexColor(hex: string): number {
+  return parseInt(hex.replace("#", ""), 16);
+}
+
+function relativeTimestamp(deadlineMs: number | null): string {
+  if (!deadlineMs) return "—";
+  return `<t:${Math.floor(deadlineMs / 1000)}:R>`;
+}
+
+/** Builds the interactive lobby message before a game starts. */
+export function buildLobbyView(lobby: LobbyState, themeId: BoardThemeId): RenderedMessage {
+  const rules = createRulesConfig(lobby.mode, lobby.customRules);
+  const theme = getBoardTheme(themeId);
+  const canStart =
+    lobby.players.length >= rules.minPlayers && lobby.players.length <= rules.maxPlayers;
+
+  const lines = lobby.players.map((p, i) => {
+    const icon = TOKEN_EMOJIS[i % TOKEN_EMOJIS.length]!;
+    const botTag = p.isBot ? ` *(BOT · ${p.botDifficulty ?? "normal"})*` : "";
+    const teamTag = rules.teamMode ? ` · **Team ${(p.team ?? i % 2) + 1}**` : "";
+    const hostTag = p.id === lobby.hostId ? " 👑" : "";
+    return `${icon} **${p.name}**${hostTag}${botTag}${teamTag}`;
+  });
+
+  const embed = new EmbedBuilder()
+    .setColor(themeId === "vintage" ? 0xc1272d : 0x10b981)
+    .setTitle(`🎲 Monopolymon Lobby — ${rules.mode.toUpperCase()}`)
+    .setDescription(
+      [
+        `Theme: **${theme.displayName}** *(moderators can toggle via \`/monopoly theme\`)*`,
+        `Rules: \`${formatRulesSummary(rules)}\``,
+        "",
+        `**Players (${lobby.players.length}/${rules.maxPlayers}, min ${rules.minPlayers}):**`,
+        lines.length > 0 ? lines.join("\n") : "_No players yet — click Join!_",
+      ].join("\n"),
+    )
+    .setFooter({ text: `Host: click Start when ready · Lobby ID: ${lobby.id}` });
+
+  const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`mono:lobby:join:${lobby.id}`)
+      .setLabel("Join")
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(lobby.players.length >= rules.maxPlayers),
+    new ButtonBuilder()
+      .setCustomId(`mono:lobby:leave:${lobby.id}`)
+      .setLabel("Leave")
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`mono:lobby:addbot:${lobby.id}`)
+      .setLabel("Add Bot")
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(lobby.players.length >= rules.maxPlayers),
+    new ButtonBuilder()
+      .setCustomId(`mono:lobby:rmbot:${lobby.id}`)
+      .setLabel("Remove Bot")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(!lobby.players.some((p) => p.isBot)),
+  );
+
+  const row2Buttons: ButtonBuilder[] = [
+    new ButtonBuilder()
+      .setCustomId(`mono:lobby:start:${lobby.id}`)
+      .setLabel("Start Game")
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(!canStart),
+  ];
+  if (rules.teamMode) {
+    row2Buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`mono:lobby:team:${lobby.id}`)
+        .setLabel("Switch Team")
+        .setStyle(ButtonStyle.Primary),
+    );
+  }
+  if (lobby.mode === "custom") {
+    row2Buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`mono:lobby:custom:${lobby.id}`)
+        .setLabel("Configure Rules")
+        .setStyle(ButtonStyle.Primary),
+    );
+  }
+  row2Buttons.push(
+    new ButtonBuilder()
+      .setCustomId(`mono:lobby:cancel:${lobby.id}`)
+      .setLabel("Cancel")
+      .setStyle(ButtonStyle.Danger),
+  );
+
+  const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(...row2Buttons);
+  return { embeds: [embed], components: [row1, row2] };
+}
+
+/** Builds the Custom Rules modal for Custom mode lobbies. */
+export function buildCustomRulesModal(lobby: LobbyState): ModalBuilder {
+  const r = createRulesConfig("custom", lobby.customRules);
+  return new ModalBuilder()
+    .setCustomId(`mono:modal:custom:${lobby.id}`)
+    .setTitle("Custom Table Rules")
+    .addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId("startingCash")
+          .setLabel("Starting cash (5000-50000, step 2500)")
+          .setStyle(TextInputStyle.Short)
+          .setValue(String(r.startingCash))
+          .setRequired(true),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId("turnTimerSeconds")
+          .setLabel("Turn timer seconds (30-120, step 15)")
+          .setStyle(TextInputStyle.Short)
+          .setValue(String(r.turnTimerSeconds))
+          .setRequired(true),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId("salaryAndTax")
+          .setLabel("Salary stop min, Tax start min (e.g. 30,40)")
+          .setStyle(TextInputStyle.Short)
+          .setValue(`${r.salaryStopMinutes},${r.rentTaxStartMinutes}`)
+          .setRequired(true),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId("toggles")
+          .setLabel("speedDie,evenBuild,onePerTurn (y/n e.g. y,n,y)")
+          .setStyle(TextInputStyle.Short)
+          .setValue(
+            `${r.speedDieEnabled ? "y" : "n"},${r.buildEvenly ? "y" : "n"},${r.oneBuildPerGroupPerTurn ? "y" : "n"}`,
+          )
+          .setRequired(true),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId("sellBackAndMortgage")
+          .setLabel("Sell-back %, Mortgage rounds (e.g. 100,7)")
+          .setStyle(TextInputStyle.Short)
+          .setValue(`${Math.round(r.buildingSellBackRatio * 100)},${r.mortgageDurationRounds}`)
+          .setRequired(true),
+      ),
+    );
+}
+
+/** Builds the live board PNG + embed + contextual action rows for an active game session. */
+export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): RenderedMessage {
+  const { state, themeId } = session;
+  const pngBuffer = renderBoardPng(themeId, state, nowMs);
+  const file = new AttachmentBuilder(pngBuffer, { name: "board.png" });
+
+  const elapsedMin = getActiveElapsedMinutes(state, nowMs);
+  const salaryOn = isSalaryActive(state, nowMs);
+  const taxPct = Math.round(getRentTaxRate(state.rules, elapsedMin) * 100);
+  const currentPlayer = getCurrentPlayer(state);
+  const theme = getBoardTheme(themeId);
+
+  const playerSummary = state.players
+    .map((p, idx) => {
+      const icon = TOKEN_EMOJIS[idx % TOKEN_EMOJIS.length]!;
+      const active = idx === state.currentPlayerIndex && !p.bankrupt && state.phase.kind !== "game_over";
+      const count = Object.values(state.properties).filter((pr) => pr.ownerId === p.id).length;
+      const flags = [
+        p.isBot ? "🤖" : "",
+        p.team !== null ? `T${p.team + 1}` : "",
+        p.inJail ? "JAIL" : "",
+        p.getOutOfJailFreeCards > 0 ? `🎟×${p.getOutOfJailFreeCards}` : "",
+        p.bankrupt ? "OUT" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const label = active ? `**▶ ${p.name}**` : p.bankrupt ? `~~${p.name}~~` : p.name;
+      return `${icon} ${label} — **${formatMoney(p.cash)}** (${count} co.)${flags ? ` [${flags}]` : ""}`;
+    })
+    .join("\n");
+
+  const recentEvents = state.events
+    .slice(-6)
+    .map((e) => `• ${e.message}`)
+    .join("\n");
+
+  const embedColor =
+    state.phase.kind === "debt"
+      ? 0xef4444
+      : state.phase.kind === "auction"
+        ? 0xf59e0b
+        : state.phase.kind === "game_over"
+          ? 0x10b981
+          : themeId === "vintage"
+            ? 0xb3261e
+            : 0x38bdf8;
+
+  const embed = new EmbedBuilder()
+    .setColor(embedColor)
+    .setTitle(
+      state.phase.kind === "game_over"
+        ? `🏆 Game Over — ${state.rules.mode.toUpperCase()}`
+        : `🎲 Monopolymon — ${state.rules.mode.toUpperCase()} · Round ${state.round}`,
+    )
+    .setImage("attachment://board.png")
+    .addFields(
+      {
+        name: "Players",
+        value: playerSummary || "—",
+        inline: false,
+      },
+      {
+        name: "Economy",
+        value: `Salary: **${salaryOn ? "ON" : "OFF"}** · Tax: **${taxPct}%** · Jackpot: **${formatMoney(state.casinoJackpot)}**`,
+        inline: true,
+      },
+      {
+        name: "Board Theme",
+        value: `**${theme.displayName}**`,
+        inline: true,
+      },
+    );
+
+  if (state.paused) {
+    const needed = state.players.filter((p) => !p.bankrupt && !p.isBot);
+    embed.addFields({
+      name: "⏸ Game Paused",
+      value: `Waiting for resume confirmation (${state.resumeConfirmations.length}/${needed.length}).`,
+      inline: false,
+    });
+  } else if (state.pauseVote) {
+    embed.addFields({
+      name: "⏸ Pause Vote",
+      value: `${getPlayer(state, state.pauseVote.requestedBy)?.name ?? "A player"} requested a pause — ends ${relativeTimestamp(state.pauseVote.deadlineMs)}.`,
+      inline: false,
+    });
+  }
+
+  addPhaseField(embed, state);
+
+  if (recentEvents) {
+    embed.addFields({
+      name: "Recent Events",
+      value: recentEvents.slice(0, 1024),
+      inline: false,
+    });
+  }
+
+  const components = buildActionRows(session);
+  return { embeds: [embed], components, files: [file] };
+}
+
+function addPhaseField(embed: EmbedBuilder, state: GameState): void {
+  const current = getCurrentPlayer(state);
+  const p = state.phase;
+
+  switch (p.kind) {
+    case "pre_roll":
+      embed.addFields({
+        name: `Turn: ${current.name}`,
+        value: `Roll the dice, build upgrades, manage mortgages, or propose a trade.`,
+        inline: false,
+      });
+      return;
+    case "jail_turn":
+      embed.addFields({
+        name: `🔒 ${current.name} is in Jail (attempt ${current.jailAttempts + 1}/3)`,
+        value: `Roll doubles to escape free, pay **${formatMoney(state.rules.jailFine)}**, or use a Get Out of Jail Free card.`,
+        inline: false,
+      });
+      return;
+    case "buy_decision": {
+      const c = getCompany(p.position);
+      const openBid = getAuctionOpeningBid(c.price, state.rules);
+      embed.addFields({
+        name: `🏢 Buy ${c.name}?`,
+        value: `Price: **${formatMoney(p.price)}** (${PROPERTY_GROUPS[c.group].name})\nDeclining starts a round-robin auction opening at **${formatMoney(openBid)}** (90% off).`,
+        inline: false,
+      });
+      return;
+    }
+    case "auction": {
+      const c = getCompany(p.position);
+      const bidderId = p.eligibleOrder[p.currentBidderIndex];
+      const bidder = bidderId ? getPlayer(state, bidderId) : undefined;
+      const leader = p.highestBidderId ? getPlayer(state, p.highestBidderId) : undefined;
+      const orderText = p.eligibleOrder.map((id) => getPlayer(state, id)?.name ?? id).join(" → ");
+      embed.addFields({
+        name: `🔨 Auction: ${c.name} (Listed ${formatMoney(c.price)})`,
+        value: [
+          `Opening: **${formatMoney(p.openingBid)}** · Current: **${formatMoney(p.currentBid)}**${leader ? ` by **${leader.name}**` : " *(no bids yet)*"}`,
+          `Up next: **${bidder?.name ?? "—"}** · Timeout ${relativeTimestamp(p.deadlineMs)}`,
+          `Queue: ${orderText || "—"}`,
+        ].join("\n"),
+        inline: false,
+      });
+      return;
+    }
+    case "casino":
+      embed.addFields({
+        name: `🎰 Casino Mini-Game (${current.name})`,
+        value: `Bet **${formatMoney(p.betAmount)}** and pick **1–3 numbers** (1–6).\n1# → **6×** · 2# → **3×** · 3# → **2×** + independent **1-in-20** jackpot (**${formatMoney(state.casinoJackpot)}**)!`,
+        inline: false,
+      });
+      return;
+    case "speed_bus_choice":
+      embed.addFields({
+        name: `🚌 Speed Die: BUS (${current.name})`,
+        value: `Choose how far to move: **${p.die1}**, **${p.die2}**, or **${p.die1 + p.die2}**!`,
+        inline: false,
+      });
+      return;
+    case "speed_triple_choice":
+      embed.addFields({
+        name: `⚡ Speed Die: TRIPLE! (${current.name})`,
+        value: `Jump to **any square** on the board (does not count as doubles)!`,
+        inline: false,
+      });
+      return;
+    case "debt": {
+      const debtor = getPlayer(state, p.debtorId);
+      const shortfall = Math.max(0, p.amountOwed - (debtor?.cash ?? 0));
+      embed.addFields({
+        name: `🚨 Debt Resolution: ${debtor?.name ?? "Player"}`,
+        value: `Owes **${formatMoney(p.amountOwed)}** (${p.reason}) · Shortfall: **${formatMoney(shortfall)}** · Deadline ${relativeTimestamp(p.deadlineMs)}.`,
+        inline: false,
+      });
+      return;
+    }
+    case "post_roll":
+      embed.addFields({
+        name: `Turn: ${current.name}`,
+        value: state.extraTurnGranted
+          ? `Doubles rolled! Click **Roll Again (Doubles)** or manage mortgages.`
+          : `Click **End Turn** when finished.`,
+        inline: false,
+      });
+      return;
+    case "game_over": {
+      const ranked = state.players
+        .slice()
+        .sort((a, b) => {
+          if (a.bankrupt !== b.bankrupt) return a.bankrupt ? 1 : -1;
+          if (!a.bankrupt) return getNetWorth(b, state.properties) - getNetWorth(a, state.properties);
+          return (b.eliminatedOrder ?? 0) - (a.eliminatedOrder ?? 0);
+        })
+        .map((pl, idx) => {
+          const badge = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`;
+          return `${badge} **${pl.name}** — ${pl.bankrupt ? "Bankrupt" : `Net worth ${formatMoney(getNetWorth(pl, state.properties))}`}`;
+        })
+        .join("\n");
+      embed.addFields({
+        name: "Final Standings",
+        value: ranked,
+        inline: false,
+      });
+      return;
+    }
+  }
+}
+
+function buildActionRows(
+  session: ActiveGameSession,
+): Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> {
+  const { state, id } = session;
+  const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [];
+
+  if (state.phase.kind === "game_over") {
+    return rows;
+  }
+
+  if (state.paused) {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:game:resume:${id}`)
+          .setLabel("Confirm Resume")
+          .setStyle(ButtonStyle.Success),
+      ),
+    );
+    return rows;
+  }
+
+  if (state.pauseVote) {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:game:pauseyes:${id}`)
+          .setLabel("Approve Pause")
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(`mono:game:pauseno:${id}`)
+          .setLabel("Decline Pause")
+          .setStyle(ButtonStyle.Danger),
+      ),
+    );
+  }
+
+  const current = getCurrentPlayer(state);
+
+  switch (state.phase.kind) {
+    case "pre_roll":
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:game:roll:${id}`)
+            .setLabel("Roll Dice")
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:manage:${id}`)
+            .setLabel("Build / Mortgage")
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:trade:${id}`)
+            .setLabel("Trade")
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:pause:${id}`)
+            .setLabel("Pause")
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:surrender:${id}`)
+            .setLabel("Surrender")
+            .setStyle(ButtonStyle.Danger),
+        ),
+      );
+      break;
+
+    case "jail_turn": {
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:game:roll:${id}`)
+          .setLabel("Roll Doubles")
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`mono:game:jailfine:${id}`)
+          .setLabel(`Pay ${formatMoney(state.rules.jailFine)}`)
+          .setStyle(ButtonStyle.Success),
+      );
+      if (current.getOutOfJailFreeCards > 0) {
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:game:jailcard:${id}`)
+            .setLabel("Use Free Card")
+            .setStyle(ButtonStyle.Success),
+        );
+      }
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:game:manage:${id}`)
+          .setLabel("Build / Mortgage")
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`mono:game:trade:${id}`)
+          .setLabel("Trade")
+          .setStyle(ButtonStyle.Secondary),
+      );
+      rows.push(row);
+      break;
+    }
+
+    case "buy_decision":
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:game:buy:${id}`)
+            .setLabel(`Buy (${formatMoney(state.phase.price)})`)
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(current.cash < state.phase.price),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:decline:${id}`)
+            .setLabel("Decline → Auction")
+            .setStyle(ButtonStyle.Danger),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:trade:${id}`)
+            .setLabel("Trade")
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:surrender:${id}`)
+            .setLabel("Surrender")
+            .setStyle(ButtonStyle.Secondary),
+        ),
+      );
+      break;
+
+    case "auction": {
+      const auction = state.phase;
+      const bidButtons: ButtonBuilder[] = [];
+      if (!auction.hasBid) {
+        bidButtons.push(
+          new ButtonBuilder()
+            .setCustomId(`mono:auc:open:${id}`)
+            .setLabel(`Bid ${formatMoney(auction.openingBid)}`)
+            .setStyle(ButtonStyle.Success),
+        );
+      }
+      for (const inc of auction.increments) {
+        bidButtons.push(
+          new ButtonBuilder()
+            .setCustomId(`mono:auc:inc:${inc}:${id}`)
+            .setLabel(`+$${inc}`)
+            .setStyle(ButtonStyle.Primary),
+        );
+      }
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(...bidButtons.slice(0, 5)));
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:auc:custom:${id}`)
+            .setLabel("Custom Bid")
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mono:auc:pass:${id}`)
+            .setLabel("Pass")
+            .setStyle(ButtonStyle.Danger),
+        ),
+      );
+      break;
+    }
+
+    case "casino": {
+      const picks = session.casinoPicks.get(state.phase.playerId) ?? [];
+      const row1 = new ActionRowBuilder<ButtonBuilder>();
+      const row2 = new ActionRowBuilder<ButtonBuilder>();
+      for (let n = 1; n <= 3; n++) {
+        row1.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:casino:pick:${n}:${id}`)
+            .setLabel(String(n))
+            .setStyle(picks.includes(n) ? ButtonStyle.Success : ButtonStyle.Secondary),
+        );
+      }
+      for (let n = 4; n <= 6; n++) {
+        row2.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:casino:pick:${n}:${id}`)
+            .setLabel(String(n))
+            .setStyle(picks.includes(n) ? ButtonStyle.Success : ButtonStyle.Secondary),
+        );
+      }
+      const mult = picks.length > 0 ? `${6 / picks.length}×` : "—";
+      const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:casino:bet:${id}`)
+          .setLabel(`Bet ${formatMoney(state.phase.betAmount)} (${mult})`)
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(picks.length === 0 || current.cash < state.phase.betAmount),
+        new ButtonBuilder()
+          .setCustomId(`mono:casino:skip:${id}`)
+          .setLabel("Skip Casino")
+          .setStyle(ButtonStyle.Secondary),
+      );
+      rows.push(row1, row2, row3);
+      break;
+    }
+
+    case "speed_bus_choice":
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:bus:die1:${id}`)
+            .setLabel(`Move ${state.phase.die1}`)
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(`mono:bus:die2:${id}`)
+            .setLabel(`Move ${state.phase.die2}`)
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(`mono:bus:sum:${id}`)
+            .setLabel(`Move ${state.phase.die1 + state.phase.die2}`)
+            .setStyle(ButtonStyle.Success),
+        ),
+      );
+      break;
+
+    case "speed_triple_choice": {
+      const firstHalf = BOARD_SPACES.slice(0, 20).map((s) => ({
+        label: `#${s.position} ${s.name}`,
+        value: String(s.position),
+      }));
+      const secondHalf = BOARD_SPACES.slice(20, 40).map((s) => ({
+        label: `#${s.position} ${s.name}`,
+        value: String(s.position),
+      }));
+      rows.push(
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(`mono:triple:a:${id}`)
+            .setPlaceholder("Jump to space #0 – #19")
+            .addOptions(firstHalf),
+        ),
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(`mono:triple:b:${id}`)
+            .setPlaceholder("Jump to space #20 – #39")
+            .addOptions(secondHalf),
+        ),
+      );
+      break;
+    }
+
+    case "debt": {
+      const debtor = getPlayer(state, state.phase.debtorId);
+      const canPay = (debtor?.cash ?? 0) >= state.phase.amountOwed;
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:debt:pay:${id}`)
+            .setLabel(`Pay ${formatMoney(state.phase.amountOwed)}`)
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(!canPay),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:manage:${id}`)
+            .setLabel("Sell / Mortgage")
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:trade:${id}`)
+            .setLabel("Trade")
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:surrender:${id}`)
+            .setLabel("Surrender")
+            .setStyle(ButtonStyle.Danger),
+        ),
+      );
+      break;
+    }
+
+    case "post_roll":
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:game:end:${id}`)
+            .setLabel(state.extraTurnGranted ? "Roll Again (Doubles)" : "End Turn")
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:manage:${id}`)
+            .setLabel("Sell / Mortgage")
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:pause:${id}`)
+            .setLabel("Pause")
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mono:game:surrender:${id}`)
+            .setLabel("Surrender")
+            .setStyle(ButtonStyle.Danger),
+        ),
+      );
+      break;
+  }
+
+  // Show pending trade offer accept/decline row if space allows (<= 5 rows)
+  const pending = state.pendingTrades[0];
+  if (pending && rows.length < 5) {
+    const from = getPlayer(state, pending.fromPlayerId)?.name ?? "Someone";
+    const to = getPlayer(state, pending.toPlayerId)?.name ?? "Someone";
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:trade:accept:${pending.id}:${id}`)
+          .setLabel(`Accept ${from}→${to} Trade`)
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(`mono:trade:decline:${pending.id}:${id}`)
+          .setLabel("Decline")
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId(`mono:trade:cancel:${pending.id}:${id}`)
+          .setLabel("Cancel")
+          .setStyle(ButtonStyle.Secondary),
+      ),
+    );
+  }
+
+  return rows.slice(0, 5);
+}
+
+/** Builds an ephemeral portfolio management view (Build, Sell, Mortgage, Unmortgage). */
+export function buildManagePortfolioView(
+  session: ActiveGameSession,
+  playerId: string,
+): RenderedMessage {
+  const { state, id } = session;
+  const owned = Object.values(state.properties)
+    .filter((p) => p.ownerId === playerId)
+    .sort((a, b) => a.position - b.position);
+
+  if (owned.length === 0) {
+    return {
+      embeds: [new EmbedBuilder().setColor(0x64748b).setDescription("You don't own any companies yet.")],
+      components: [],
+    };
+  }
+
+  const lines = owned.map((p) => {
+    const c = getCompany(p.position);
+    const status = p.mortgaged
+      ? `Mortgaged (${p.mortgageRoundsLeft ?? 0}r left, unmort ${formatMoney(getUnmortgageCost(c))})`
+      : p.buildingLevel === 5
+        ? "Corporation (Lv 5)"
+        : p.buildingLevel > 0
+          ? `${p.buildingLevel} branch(es)`
+          : "Bare";
+    return `• **#${c.position} ${c.name}** — ${status}`;
+  });
+
+  const embed = new EmbedBuilder()
+    .setColor(0x38bdf8)
+    .setTitle("🏢 Manage Your Companies")
+    .setDescription(lines.join("\n"));
+
+  const selectOpts = owned.slice(0, 25).map((p) => {
+    const c = getCompany(p.position);
+    return {
+      label: `#${c.position} ${c.name}`,
+      description: p.mortgaged ? "Mortgaged" : `Lv ${p.buildingLevel} · ${PROPERTY_GROUPS[c.group].name}`,
+      value: String(p.position),
+    };
+  });
+
+  const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`mono:mgr:build:${id}`)
+        .setPlaceholder("Build branch / Corporation on...")
+        .addOptions(selectOpts),
+    ),
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`mono:mgr:sell:${id}`)
+        .setPlaceholder("Sell 1 building from...")
+        .addOptions(selectOpts),
+    ),
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`mono:mgr:mortgage:${id}`)
+        .setPlaceholder("Mortgage company...")
+        .addOptions(selectOpts),
+    ),
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`mono:mgr:unmortgage:${id}`)
+        .setPlaceholder("Unmortgage company...")
+        .addOptions(selectOpts),
+    ),
+  ];
+
+  return { embeds: [embed], components: rows };
+}
+
+/** Builds an ephemeral interactive Trade Builder view. */
+export function buildTradeBuilderView(
+  session: ActiveGameSession,
+  draft: TradeDraft,
+): RenderedMessage {
+  const { state, id } = session;
+  const from = getPlayer(state, draft.fromPlayerId)!;
+  const others = state.players.filter((p) => !p.bankrupt && p.id !== from.id);
+  const partner = draft.toPlayerId ? getPlayer(state, draft.toPlayerId) : undefined;
+
+  const balance = evaluateTradeBalance(draft.offer, draft.request, state.properties);
+  const offerNames = draft.offer.properties.map((p) => getCompany(p).name).join(", ") || "none";
+  const reqNames = draft.request.properties.map((p) => getCompany(p).name).join(", ") || "none";
+
+  const embed = new EmbedBuilder()
+    .setColor(balance.valid ? 0x10b981 : 0xf59e0b)
+    .setTitle("🤝 Trade Builder")
+    .setDescription(
+      [
+        `**Partner:** ${partner ? partner.name : "_Select a player below_"}`,
+        `**You offer:** ${formatMoney(draft.offer.cash)} + [${offerNames}] (Value: ${formatMoney(balance.offerValue)})`,
+        `**You request:** ${formatMoney(draft.request.cash)} + [${reqNames}] (Value: ${formatMoney(balance.requestValue)})`,
+        `**Fairness:** ${balance.valid ? "✅ Balanced" : `⚠️ ${balance.reason ?? "Unbalanced"}`}`,
+      ].join("\n"),
+    );
+
+  const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [];
+
+  if (others.length > 0) {
+    rows.push(
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`mono:tb:partner:${id}`)
+          .setPlaceholder(partner ? `Partner: ${partner.name}` : "Choose trade partner...")
+          .addOptions(
+            others.map((p) => ({
+              label: p.name,
+              description: `Cash: ${formatMoney(p.cash)}`,
+              value: p.id,
+              default: p.id === draft.toPlayerId,
+            })),
+          ),
+      ),
+    );
+  }
+
+  const myProps = Object.values(state.properties)
+    .filter((p) => p.ownerId === from.id)
+    .slice(0, 25);
+  if (myProps.length > 0) {
+    rows.push(
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`mono:tb:offerprops:${id}`)
+          .setPlaceholder("Select properties you offer")
+          .setMinValues(0)
+          .setMaxValues(myProps.length)
+          .addOptions(
+            myProps.map((p) => {
+              const c = getCompany(p.position);
+              return {
+                label: c.name,
+                description: `${formatMoney(c.price)}${p.mortgaged ? " (Mortgaged)" : ""}`,
+                value: String(p.position),
+                default: draft.offer.properties.includes(p.position),
+              };
+            }),
+          ),
+      ),
+    );
+  }
+
+  if (partner) {
+    const theirProps = Object.values(state.properties)
+      .filter((p) => p.ownerId === partner.id)
+      .slice(0, 25);
+    if (theirProps.length > 0) {
+      rows.push(
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(`mono:tb:reqprops:${id}`)
+            .setPlaceholder(`Select properties from ${partner.name}`)
+            .setMinValues(0)
+            .setMaxValues(theirProps.length)
+            .addOptions(
+              theirProps.map((p) => {
+                const c = getCompany(p.position);
+                return {
+                  label: c.name,
+                  description: `${formatMoney(c.price)}${p.mortgaged ? " (Mortgaged)" : ""}`,
+                  value: String(p.position),
+                  default: draft.request.properties.includes(p.position),
+                };
+              }),
+            ),
+        ),
+      );
+    }
+  }
+
+  rows.push(
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`mono:tb:cash:${id}`)
+        .setLabel("Set Cash Amounts")
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`mono:tb:send:${id}`)
+        .setLabel("Send Trade Offer")
+        .setStyle(ButtonStyle.Success)
+        .setDisabled(!partner),
+    ),
+  );
+
+  return { embeds: [embed], components: rows.slice(0, 5) };
+}
+
+/** Builds a company deed embed for `/monopoly company`. */
+export function buildCompanyEmbed(company: CompanySpace): EmbedBuilder {
+  const group = PROPERTY_GROUPS[company.group];
+  const embed = new EmbedBuilder()
+    .setColor(parseHexColor(group.hexColor))
+    .setTitle(`${company.name} (#${company.position})`)
+    .setDescription(
+      `**Sector Group:** ${group.name}\n**Founded:** ${company.profile.founded} · **HQ:** ${company.profile.headquarters}\n**Industry:** ${company.profile.sector}`,
+    )
+    .addFields(
+      { name: "Price", value: formatMoney(company.price), inline: true },
+      { name: "Mortgage", value: formatMoney(company.mortgageValue), inline: true },
+      { name: "Unmortgage (60%)", value: formatMoney(getUnmortgageCost(company)), inline: true },
+    );
+
+  if (company.rentTable && company.buildCost !== null) {
+    embed.addFields(
+      { name: "Build Cost", value: `${formatMoney(company.buildCost)} / level`, inline: true },
+      { name: "Opening Auction (10%)", value: formatMoney(Math.max(1, Math.round(company.price * 0.1))), inline: true },
+      {
+        name: "Rent Table",
+        value: [
+          `Base: **${formatMoney(company.rentTable[0])}** (Full set: **${formatMoney(company.rentTable[0] * 2)}**)`,
+          `1 branch: **${formatMoney(company.rentTable[1])}** · 2 branches: **${formatMoney(company.rentTable[2])}**`,
+          `3 branches: **${formatMoney(company.rentTable[3])}** · 4 branches: **${formatMoney(company.rentTable[4])}**`,
+          `Corporation (Lv 5): **${formatMoney(company.rentTable[5])}**`,
+        ].join("\n"),
+        inline: false,
+      },
+    );
+  } else if (company.group === "finance") {
+    embed.addFields({
+      name: "Finance Rent (unmortgaged owned)",
+      value: `1: **${formatMoney(FINANCE_RENT_BY_COUNT[1])}** · 2: **${formatMoney(FINANCE_RENT_BY_COUNT[2])}** · 3: **${formatMoney(FINANCE_RENT_BY_COUNT[3])}** · 4: **${formatMoney(FINANCE_RENT_BY_COUNT[4])}**`,
+      inline: false,
+    });
+  } else {
+    embed.addFields({
+      name: "Industry Rent (dice multiplier)",
+      value: `1 unmortgaged: **${INDUSTRY_MULTIPLIER_ONE}× dice**\nBoth unmortgaged: **${INDUSTRY_MULTIPLIER_BOTH}× dice**`,
+      inline: false,
+    });
+  }
+
+  return embed;
+}
+
+/** Builds a quick rent calculator embed for `/monopoly calc`. */
+export function buildRentCalcEmbed(company: CompanySpace): EmbedBuilder {
+  const group = PROPERTY_GROUPS[company.group];
+  const embed = new EmbedBuilder()
+    .setColor(parseHexColor(group.hexColor))
+    .setTitle(`📊 Rent Calculator — ${company.name}`);
+
+  if (company.rentTable) {
+    const t = company.rentTable;
+    const cost = company.buildCost ?? 0;
+    embed.setDescription(
+      [
+        `• Bare lot: **${formatMoney(t[0])}**`,
+        `• Full set (no buildings): **${formatMoney(t[0] * 2)}**`,
+        `• 1 branch (+${formatMoney(cost)}): **${formatMoney(t[1])}**`,
+        `• 2 branches (+${formatMoney(cost * 2)}): **${formatMoney(t[2])}**`,
+        `• 3 branches (+${formatMoney(cost * 3)}): **${formatMoney(t[3])}**`,
+        `• 4 branches (+${formatMoney(cost * 4)}): **${formatMoney(t[4])}**`,
+        `• Corporation (+${formatMoney(cost * 5)}): **${formatMoney(t[5])}**`,
+      ].join("\n"),
+    );
+  } else if (company.group === "finance") {
+    embed.setDescription(
+      [1, 2, 3, 4]
+        .map((n) => `• ${n} Finance owned: **${formatMoney(calculateRent(company.position, fakeProps(company.position, n), 7))}**`)
+        .join("\n"),
+    );
+  } else {
+    const rolls = [2, 5, 7, 10, 12];
+    embed.setDescription(
+      rolls
+        .map(
+          (r) =>
+            `• Roll **${r}**: 1 owned = **${formatMoney(r * INDUSTRY_MULTIPLIER_ONE)}** · both = **${formatMoney(r * INDUSTRY_MULTIPLIER_BOTH)}**`,
+        )
+        .join("\n"),
+    );
+  }
+  return embed;
+}
+
+function fakeProps(position: number, count: number): GameState["properties"] {
+  const props: GameState["properties"] = {};
+  const financePositions = [5, 15, 25, 35];
+  financePositions.slice(0, count).forEach((pos) => {
+    props[pos] = { position: pos, ownerId: "calc", buildingLevel: 0, mortgaged: false, mortgageRoundsLeft: null };
+  });
+  if (!props[position]) {
+    props[position] = { position, ownerId: "calc", buildingLevel: 0, mortgaged: false, mortgageRoundsLeft: null };
+  }
+  return props;
+}
+
+/** Builds a crisp rules reference embed for `/monopoly rules`. */
+export function buildRulesEmbed(topic: RuleTopicId = "overview"): EmbedBuilder {
+  const content: Record<RuleTopicId, { title: string; body: string }> = {
+    overview: {
+      title: "Monopolymon — Overview",
+      body: "40 spaces, 28 real companies across 10 industry sectors (10× money scale). Buy companies, build branches & Corporations, trade fairly, play the Casino corner, and bankrupt your opponents!\n\nUse `/monopoly rules topic:<name>` for details on **auctions**, **building**, **mortgages**, **trading**, **casino**, **jail**, **economy**, **modes**, or **speed-die**.",
+    },
+    auctions: {
+      title: "Auctions (Custom Monopolymon Rules)",
+      body: "• Declining to buy starts a round-robin auction (decliner excluded by default).\n• **Opening bid: 10% of listed price** (90% off — e.g. `$600` Lidl → `$60`, `$4,000` Microsoft → `$400`).\n• Players bid **one by one** with **`+$2`**, **`+$10`**, **`+$50`**, **`+$100`** increment buttons (or Custom Bid modal).\n• 20s per bid; timeout auto-passes. If everyone passes, it remains unowned.",
+    },
+    building: {
+      title: "Building Branches & Corporations",
+      body: "• Own the full color group with **no mortgaged properties** in it.\n• Build **before rolling** — 1–4 branches, level 5 = **Corporation** (no inventory cap!).\n• Even building is ON in Classic/2v2, OFF in Speed/Showdown.\n• Sell-back: **100%** (Classic/Speed/2v2), **75%** (Showdown).",
+    },
+    mortgages: {
+      title: "Mortgages & 7-Round Expiry",
+      body: "• Receive **50%** of listed price. Sell all buildings in the group first.\n• Mortgaged properties collect **$0** and break double rent for their color group (and reduce Finance/Industry count).\n• Unmortgage for **60%** (50% + 10% fee).\n• Unredeemed after **7 rounds** → forced auction (anyone including former owner may bid).",
+    },
+    trading: {
+      title: "Trading & Balance Rule",
+      body: "• Propose trades before rolling, during buy decisions, or in debt resolution (max **3/turn**).\n• Value difference cannot exceed **50%** of the larger side (`max ≤ 2× min`).\n• Groups with buildings are locked. Mortgaged properties can only be traded between **2v2 teammates**.",
+    },
+    casino: {
+      title: "Casino Corner (#20)",
+      body: "• Bet **$1,000** and pick **1–3 numbers** (1–6).\n• Match pays `1000 × (6 / K)`: **6×** (1#), **3×** (2#), or **2×** (3#).\n• Independent **1-in-20** chance to win the entire jackpot pool (+**$500** bank-funded per bet placed).",
+    },
+    jail: {
+      title: "Jail Rules",
+      body: "• Land on Go To Jail, draw Go to Jail Chance, or roll 3 doubles in a row.\n• Escape via doubles (3 attempts, no extra turn), voluntary **$500** fine, or Get Out of Jail Free card.\n• **Jailed owners collect $0 rent** while inside Jail.",
+    },
+    economy: {
+      title: "Dynamic Economy",
+      body: "• **Classic / 2v2:** GO salary stops at **min 46**; rent tax starts at **min 61**.\n• **Speed / Showdown:** salary stops at **min 30**; rent tax starts at **min 40**.\n• Rent tax starts at **50%**, +10% every 5 min (capped at **99%**); payer still pays full rent.",
+    },
+    modes: {
+      title: "Game Modes",
+      body: "• **Classic** (2–5p, $15k, 75s turns)\n• **Speed** (2–5p, $17.5k, 45s turns, uneven build, Speed Die r8+)\n• **Showdown** (3p, $25k, pre-dealt board, unlimited build until sell, 75% sell-back, instant mortgage auction, +Field Destruction card)\n• **2v2** (4p, alternating seats, no teammate rent, unrestricted teammate trades, teammate inherits on bank debt)\n• **Custom** (12 configurable rules!)",
+    },
+    "speed-die": {
+      title: "Speed Die (Round 8+)",
+      body: "Faces: `1`, `2`, `3`, `BUS`, `BUS`, `M1`.\n• `1/2/3`: add to your roll.\n• `BUS`: choose die 1, die 2, or sum.\n• `M1`: move normally, then jump to nearest unowned (or opponent-owned) company.\n• **Triples**: jump to **any square** on the board (not doubles).",
+    },
+  };
+  const info = content[topic];
+  return new EmbedBuilder().setColor(0x10b981).setTitle(info.title).setDescription(info.body);
+}

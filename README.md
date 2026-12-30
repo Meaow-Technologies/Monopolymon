@@ -2,7 +2,7 @@
 
 An open-source TypeScript Discord bot reimplementing the real-company Monopoly game from [monopoly-game.io/en](https://monopoly-game.io/en) — complete with 28 global brands across 10 industry sectors, a shuffled 20+1 Chance deck, Casino corner mini-game, dynamic anti-stalling economy, Speed Die, AI bots, and custom round-robin auctions.
 
-> **Status:** Phases 1 & 2 complete — core TypeScript game engine, test suite, AI simulation harness, and both **Modern** & **Vintage** visual asset packs / live PNG board renderer are ready. Next up: the Discord bot adapter (`discord.js` v14).
+> **Status:** Phases 1, 2 & 3 complete — core TypeScript game engine, Modern & Vintage visual asset packs / live PNG board renderer, and the `discord.js` v14 Discord bot adapter are ready! Fill in `.env` with your bot token to play.
 
 ## Board Themes (Modern & Vintage)
 
@@ -40,18 +40,35 @@ Server moderators can toggle which visual theme their server uses (backed by `Gu
 ```text
 Monopolymon/
 ├── src/
-│   └── engine/              # Pure, zero-dependency, Discord-agnostic TypeScript engine
-│       ├── types.ts         # Complete state, rules, card, and event types
-│       ├── rng.ts           # Injectable PRNG for deterministic tests & simulations
-│       ├── board.ts         # 40 spaces, 28 companies, 10 groups, rent math
-│       ├── modes.ts         # Classic, Speed, Showdown, 2v2, Custom presets & validation
-│       ├── chance.ts        # 20+1 Chance cards, real draw/discard cycle
-│       ├── economy.ts       # Salary stop, rent tax, liquidation, trade balance math
-│       ├── events.ts        # Rolling structured event emitter
-│       ├── helpers.ts       # Cloning, seat arrangement, payments, bankruptcy
-│       ├── actions.ts       # Every game action, timers, pause vote, Speed Die
-│       ├── ai.ts            # Easy / Normal / Hard bot decision runner
-│       └── index.ts         # Public barrel export
+│   ├── index.ts             # Bot entrypoint
+│   ├── engine/              # Pure, zero-dependency, Discord-agnostic TypeScript engine
+│   │   ├── types.ts         # Complete state, rules, card, and event types
+│   │   ├── rng.ts           # Injectable PRNG for deterministic tests & simulations
+│   │   ├── board.ts         # 40 spaces, 28 companies, 10 groups, rent math
+│   │   ├── modes.ts         # Classic, Speed, Showdown, 2v2, Custom presets & validation
+│   │   ├── chance.ts        # 20+1 Chance cards, real draw/discard cycle
+│   │   ├── economy.ts       # Salary stop, rent tax, liquidation, trade balance math
+│   │   ├── events.ts        # Rolling structured event emitter
+│   │   ├── helpers.ts       # Cloning, seat arrangement, payments, bankruptcy
+│   │   ├── actions.ts       # Every game action, timers, pause vote, Speed Die
+│   │   ├── ai.ts            # Easy / Normal / Hard bot decision runner
+│   │   └── index.ts         # Public barrel export
+│   ├── render/              # Dual-theme PNG board renderer & guild theme store
+│   │   ├── fonts.ts         # Portable system font registration
+│   │   ├── themes.ts        # Modern & Vintage palettes + GuildThemeStore
+│   │   ├── geometry.ts      # 1400x1400 board tile rects & token anchors
+│   │   ├── drawHelpers.ts   # Sector emblems, dice, tokens, buildings, Chance card
+│   │   ├── boardRenderer.ts # Live GameState & template PNG rendering
+│   │   └── index.ts
+│   └── discord/             # discord.js v14 slash commands, UI views, session manager
+│       ├── config.ts        # Zero-dependency .env loader & validation
+│       ├── commands.ts      # /monopoly slash command tree & permission helpers
+│       ├── registerCommands.ts # Slash command deployment CLI
+│       ├── types.ts         # Lobby, draft, and active game session types
+│       ├── views.ts         # Embeds, buttons, select menus, modals
+│       ├── sessionManager.ts# Concurrency-locked game coordinator & bot/timer loop
+│       └── index.ts
+├── assets/                  # Pre-generated Modern & Vintage PNG asset packs + previews
 ├── tests/                   # Vitest unit & regression test suite
 ├── scripts/
 │   └── simulate.ts          # Headless AI-vs-AI simulation verifier (100 games)
@@ -82,7 +99,40 @@ npm run simulate
 
 # Regenerate all Modern & Vintage PNG assets + showcase previews
 npm run generate:assets
+
+# Deploy Discord slash commands (set DISCORD_TOKEN, DISCORD_CLIENT_ID in .env first)
+npm run deploy:commands
+
+# Run the Discord bot
+npm start
 ```
+
+## Running the Discord Bot
+
+1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy the **Bot Token** and **Application (Client) ID**.
+2. Copy `.env.example` to `.env` (already gitignored) and fill in:
+   ```env
+   DISCORD_TOKEN=your_bot_token
+   DISCORD_CLIENT_ID=your_client_id
+   DISCORD_DEV_GUILD_ID=optional_test_server_id_for_instant_slash_sync
+   DEFAULT_BOARD_THEME=modern
+   ```
+3. Invite the bot with scopes `bot` and `applications.commands` and permissions: **Send Messages**, **Embed Links**, **Attach Files**, **Create Public Threads**, **Send Messages in Threads**, and **Read Message History**.
+4. Register slash commands and start the bot:
+   ```bash
+   npm run deploy:commands
+   npm start
+   ```
+
+### Slash Commands
+
+- `/monopoly create [mode] [thread]` — Open a lobby (`classic`, `speed`, `showdown`, `team2v2`, `custom`) with Join/Leave/Bots/Teams/Custom Rules/Start buttons.
+- `/monopoly theme <modern|vintage>` — Switch the server's board theme (**Manage Server** / **Administrator** only; updates active games live).
+- `/monopoly company <name>` — Inspect any company deed, rent table, and real-world profile (with autocomplete).
+- `/monopoly calc <name>` — Quick rent calculator across all levels.
+- `/monopoly rules [topic]` — Reference embeds for all game rules.
+- `/monopoly stop` — Stop the active lobby or game in the current channel/thread (host or moderator).
+- `/monopoly help` — Command overview.
 
 ## Using the Engine
 
@@ -125,7 +175,7 @@ See [docs/RULES.md](docs/RULES.md) for the complete rules reference.
 
 - [x] **Phase 1:** Pure TypeScript game engine, tests, 100-game simulation verifier, open-source repo setup
 - [x] **Phase 2:** Modern & Vintage visual asset packs (`assets/modern/`, `assets/vintage/`), live PNG board renderer, and per-guild moderator theme store
-- [ ] **Phase 3:** Discord bot adapter (`discord.js` v14 slash commands, `/monopoly theme modern|vintage`, interactive buttons/selects/modals, timers)
+- [x] **Phase 3:** Discord bot adapter (`discord.js` v14 slash commands, `/monopoly theme modern|vintage`, interactive buttons/selects/modals, timers)
 
 ## Contributing
 

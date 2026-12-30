@@ -10,11 +10,12 @@ dist/
 .env.local
 .env.*.local
 
-# Logs & temporary files
+# Logs, runtime data & temporary files
 *.log
 npm-debug.log*
 coverage/
 tmp/
+data/
 
 # IDE & OS
 .idea/
