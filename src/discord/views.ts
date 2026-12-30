@@ -834,81 +834,135 @@ export function buildStatusView(
 }
 
 /**
- * Builds the ephemeral `/properties` dropdown selector.
- * Selecting a company replies with a SEPARATE full deed card message (`buildPropertyDeedMessageView`).
+ * Builds the ephemeral `/properties [player]` view showing a grouped list of ANY player's properties
+ * (yours by default, or any opponent/bot) with a player switcher dropdown and a property deed dropdown.
+ * Selecting a property opens a SEPARATE full deed card message (`buildPropertyDeedMessageView`).
  */
 export function buildPropertiesDropdownView(
   session: ActiveGameSession,
-  playerId: string,
+  viewerId: string,
+  targetPlayerId?: string,
 ): RenderedMessage {
   const { state, id } = session;
+  const resolvedTargetId = targetPlayerId ?? viewerId;
+  const target = getPlayer(state, resolvedTargetId) ?? state.players[0]!;
+  const isSelf = target.id === viewerId;
   const owned = Object.values(state.properties)
-    .filter((p) => p.ownerId === playerId)
+    .filter((p) => p.ownerId === target.id)
     .sort((a, b) => a.position - b.position);
 
-  if (owned.length === 0) {
-    return {
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0x64748b)
-          .setTitle("🏢 Your Properties")
-          .setDescription("You don't own any companies yet."),
-      ],
-      components: [],
-    };
+  const mortgagedCount = owned.filter((p) => p.mortgaged).length;
+  const netWorth = getNetWorth(target, state.properties);
+  const ownedGroups = new Map<string, typeof owned>();
+  for (const prop of owned) {
+    const c = getCompany(prop.position);
+    const list = ownedGroups.get(c.group) ?? [];
+    list.push(prop);
+    ownedGroups.set(c.group, list);
   }
 
-  const tips = getSetCompletionTips(state, playerId);
-  const listLines = owned.map((p) => {
-    const c = getCompany(p.position);
-    const badge = p.mortgaged
-      ? `M:${p.mortgageRoundsLeft ?? 0}r`
-      : c.buildCost !== null
-        ? formatLevelStars(p.buildingLevel)
-        : PROPERTY_GROUPS[c.group].name;
-    return `• **#${c.position} ${c.name}** — ${badge}`;
-  });
+  const groupLines: string[] = [];
+  for (const [groupId, props] of ownedGroups.entries()) {
+    const info = PROPERTY_GROUPS[groupId as keyof typeof PROPERTY_GROUPS];
+    const isFullSet = props.length === info.positions.length;
+    const itemText = props
+      .map((p) => {
+        const c = getCompany(p.position);
+        const badge = p.mortgaged
+          ? `M:${p.mortgageRoundsLeft ?? 0}r`
+          : c.buildCost !== null
+            ? p.buildingLevel > 0
+              ? formatLevelStars(p.buildingLevel)
+              : "0★"
+            : "";
+        return badge ? `**${c.name}** (#${c.position}, ${badge})` : `**${c.name}** (#${c.position})`;
+      })
+      .join(", ");
+    groupLines.push(`${isFullSet ? "✅" : "•"} **${info.name}** (${props.length}/${info.positions.length}): ${itemText}`);
+  }
+
+  const summaryHeader = [
+    `💵 Cash: **${formatMoney(target.cash)}** · 🧾 Net Worth: **${formatMoney(netWorth)}**`,
+    `🏢 Companies: **${owned.length}** · ⚠️ Mortgaged: **${mortgagedCount}**${target.inJail ? " · 🔒 **In Jail**" : ""}${target.bankrupt ? " · **Bankrupt**" : ""}`,
+  ].join("\n");
 
   const embed = new EmbedBuilder()
-    .setColor(0x38bdf8)
-    .setTitle(`🏢 Your Properties (${owned.length})`)
+    .setColor(isSelf ? 0x38bdf8 : 0xa855f7)
+    .setTitle(
+      isSelf
+        ? `🏢 Your Properties (${owned.length})`
+        : `🔍 ${target.name}'s Properties (${owned.length})`,
+    )
     .setDescription(
-      [
-        "Pick a company from the dropdown below to open its full **deed card image, rent table & controls** in a separate message.",
-        "",
-        ...listLines,
-      ].join("\n"),
+      owned.length === 0
+        ? `${summaryHeader}\n\n_${isSelf ? "You don't" : `${target.name} doesn't`} own any companies yet._`
+        : [
+            summaryHeader,
+            "",
+            ...groupLines,
+            "",
+            "_Pick a company below to open its full deed card image & rent table in a separate message._",
+          ].join("\n"),
     );
 
+  const tips = getSetCompletionTips(state, target.id);
   if (tips.length > 0) {
     embed.addFields({
-      name: "💡 Set Completion Tips",
+      name: isSelf ? "💡 Your Set Tips" : `💡 ${target.name} Is Close To`,
       value: tips.slice(0, 3).map((t) => `• ${t.message}`).join("\n"),
       inline: false,
     });
   }
 
-  const dropdown = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-    new StringSelectMenuBuilder()
-      .setCustomId(`mono:prop:select:${id}`)
-      .setPlaceholder("Select a property to view its full deed card...")
-      .addOptions(
-        owned.slice(0, 25).map((p) => {
-          const c = getCompany(p.position);
-          return {
-            label: `#${c.position} ${c.name}`,
-            description: p.mortgaged
-              ? `Mortgaged (${p.mortgageRoundsLeft ?? 0}r left)`
-              : c.buildCost !== null
-                ? `${formatLevelStars(p.buildingLevel)} · ${PROPERTY_GROUPS[c.group].name}`
-                : PROPERTY_GROUPS[c.group].name,
-            value: String(p.position),
-          };
-        }),
-      ),
-  );
+  const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [];
 
-  return { embeds: [embed], components: [dropdown] };
+  // Quick player switcher dropdown to peek into ANY player's list in 1 click
+  if (state.players.length > 1) {
+    rows.push(
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`mono:prop:owner:${id}`)
+          .setPlaceholder(`Viewing: ${target.name} — switch player to peek...`)
+          .addOptions(
+            state.players.map((p, idx) => {
+              const count = Object.values(state.properties).filter((pr) => pr.ownerId === p.id).length;
+              return {
+                label: `${TOKEN_EMOJIS[idx % TOKEN_EMOJIS.length]} ${p.name}${p.id === viewerId ? " (You)" : ""}`,
+                description: `${count} company(s) · ${formatMoney(p.cash)}${p.bankrupt ? " · OUT" : ""}`,
+                value: p.id,
+                default: p.id === target.id,
+              };
+            }),
+          ),
+      ),
+    );
+  }
+
+  if (owned.length > 0) {
+    rows.push(
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`mono:prop:select:${id}`)
+          .setPlaceholder(`Inspect one of ${isSelf ? "your" : `${target.name}'s`} deed cards...`)
+          .addOptions(
+            owned.slice(0, 25).map((p) => {
+              const c = getCompany(p.position);
+              return {
+                label: `#${c.position} ${c.name}`,
+                description: p.mortgaged
+                  ? `Mortgaged (${p.mortgageRoundsLeft ?? 0}r left)`
+                  : c.buildCost !== null
+                    ? `${formatLevelStars(p.buildingLevel)} · ${PROPERTY_GROUPS[c.group].name}`
+                    : PROPERTY_GROUPS[c.group].name,
+                value: String(p.position),
+              };
+            }),
+          ),
+      ),
+    );
+  }
+
+  return { embeds: [embed], components: rows };
 }
 
 /**

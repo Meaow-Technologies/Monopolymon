@@ -173,7 +173,7 @@ export class MonopolySessionManager {
                 "• `/leave` — Leave the active lobby in this channel/thread",
                 "• `/status` — View the live board privately with Trade, Properties & Mortgage menus",
                 "• `/trade` — Open the private Trade Builder",
-                "• `/properties` — View & manage your owned properties via dropdown menu",
+                "• `/properties [player]` — Peek at your own or any player's property list & deed cards",
                 "• `/mortgage` — Mortgage or unmortgage your properties privately",
                 "• `/theme <modern|vintage>` — Switch this server's board theme *(Moderators only)*",
                 "• `/company <name>` — Inspect any company deed & rent table",
@@ -292,8 +292,17 @@ export class MonopolySessionManager {
           });
           return;
         }
+        const targetUser = interaction.options.getUser("player");
+        const targetId = targetUser?.id ?? interaction.user.id;
+        if (targetUser && !session.state.players.some((p) => p.id === targetId)) {
+          await interaction.reply({
+            content: `**${targetUser.username}** is not a player in this game.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
         await interaction.reply({
-          ...buildPropertiesDropdownView(session, interaction.user.id),
+          ...buildPropertiesDropdownView(session, interaction.user.id, targetId),
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -977,6 +986,12 @@ export class MonopolySessionManager {
         }
         await interaction.deferUpdate();
         await interaction.editReply(buildGameView(session, nowMs));
+        return;
+      }
+
+      if (scope === "prop" && action === "owner") {
+        const targetId = interaction.values[0]!;
+        await interaction.update(buildPropertiesDropdownView(session, userId, targetId));
         return;
       }
 

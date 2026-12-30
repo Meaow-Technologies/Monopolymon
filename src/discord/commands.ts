@@ -60,7 +60,12 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
 
   const propertiesCmd = new SlashCommandBuilder()
     .setName("properties")
-    .setDescription("View and manage your owned properties privately via dropdown menu");
+    .setDescription("View your own or any player's list of properties privately")
+    .addUserOption((opt) =>
+      opt
+        .setName("player")
+        .setDescription("Optional player to inspect (leave empty to view your own)"),
+    ) as SlashCommandBuilder;
 
   const mortgageCmd = new SlashCommandBuilder()
     .setName("mortgage")

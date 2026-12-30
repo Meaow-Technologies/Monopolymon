@@ -96,7 +96,15 @@ describe("Discord commands & permission checks", () => {
 
     const propsView = buildPropertiesDropdownView(session, "u1");
     expect(propsView.embeds[0]!.data.title).toContain("Your Properties");
-    expect(propsView.components).toHaveLength(1); // dropdown only; selection sends separate deed message!
+    expect(propsView.components).toHaveLength(2); // player switcher + deed dropdown
+
+    // Peeking at another player (u2) works and shows read-only deed card when inspected
+    session.state.properties[39]!.ownerId = "u2"; // Microsoft
+    const peekView = buildPropertiesDropdownView(session, "u1", "u2");
+    expect(peekView.embeds[0]!.data.title).toContain("Bob's Properties");
+    expect(peekView.embeds[0]!.data.description).toContain("Microsoft");
+    const bobDeedView = buildPropertyDeedMessageView(session, "u1", 39);
+    expect(bobDeedView.components).toHaveLength(0); // read-only for non-owner!
 
     const deedView = buildPropertyDeedMessageView(session, "u1", 1);
     expect(deedView.files).toHaveLength(1);
