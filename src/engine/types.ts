@@ -154,8 +154,6 @@ export interface RulesConfig {
   pauseVoteTimerSeconds: number;
   /** Whether the match enforces standard trade fairness (diff <= 50% of larger side, ratio <= 2x). */
   enforceTradeBalance: boolean;
-  /** Whether game is eligible for ranked play (informative flag only; no meta features yet). */
-  rankedEligible: boolean;
 }
 
 export interface PropertyState {
@@ -286,10 +284,31 @@ export interface DebtState {
   /** Pending movement/turn resolution to resume after debt is cleared. */
   onResolved:
     | { type: "post_roll" }
-    | { type: "end_turn" }
-    | { type: "auction_win"; position: number; auctionOriginPlayerId: string | null; reason: AuctionState["reason"]; resumePhase: AuctionState["resumePhase"] }
+    | {
+        type: "auction_win";
+        position: number;
+        auctionOriginPlayerId: string | null;
+        reason: AuctionState["reason"];
+        resumePhase: AuctionState["resumePhase"];
+        /** Queued auctions parked while the winner resolves this debt. */
+        queuedAuctions?: AuctionState[];
+      }
     | { type: "after_jail_mandatory_fine"; dice: DiceRoll }
-    | { type: "pay_each_remaining"; remainingTargets: string[]; perTargetAmount: number; source: string };
+    | {
+        type: "pay_each_remaining";
+        remainingTargets: string[];
+        perTargetAmount: number;
+        source: string;
+        diceTotal: number;
+      }
+    | {
+        type: "collect_remaining";
+        remainingTargets: string[];
+        perTargetAmount: number;
+        source: string;
+        collectorId: string;
+        diceTotal: number;
+      };
 }
 
 export interface TradeOfferSide {
@@ -388,8 +407,6 @@ export interface GameState {
   properties: Record<number, PropertyState>;
   currentPlayerIndex: number;
   round: number;
-  /** Turns completed in the current round (used to advance round when cycling back). */
-  turnsInRound: number;
   phase: TurnPhase;
   /** Whether the current player earned an extra turn from rolling doubles. */
   extraTurnGranted: boolean;
@@ -415,33 +432,28 @@ export interface GameState {
   clockStartedAtMs: number;
   /** Timestamp (ms) when the current turn started. */
   turnStartedAtMs: number;
+  /** Timestamp (ms) when the turn timer was suspended for an auction/debt, or null while running. */
+  turnTimerSuspendedAtMs: number | null;
+  /** Timestamp (ms) when the game was paused, or null when not paused. */
+  pausedAtMs: number | null;
   /** Timestamp (ms) when game was created/started. */
   createdAtMs: number;
   /** Monotonically increasing trade ID counter. */
   nextTradeSeq: number;
   /** Monotonically increasing event sequence counter. */
   nextEventSeq: number;
-  /** Rolling log of recent game events. */
-  events: GameEvent[];
   /** Saved pre-auction turn phase when an auction interrupts a mortgage tick. */
   auctionQueue: AuctionState[];
-  /** Flag set after rolling doubles to track if Mr. Monopoly (M1) pending movement should run. */
-  pendingM1Move: boolean;
-  /** If true, owner gets free turn after resolving current decision. */
-  pendingTurnEndAfterPhase: boolean;
+  /** Player who still owes a Mr. Monopoly (M1) bonus move for their current landing. */
+  pendingM1PlayerId: string | null;
+  /** True once the current turn has been charged its single missed-turn timeout strike. */
+  turnTimeoutCharged: boolean;
 }
 
 export interface ActionResult {
   ok: boolean;
   error?: string;
   events: GameEvent[];
-}
-
-export class EngineError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "EngineError";
-  }
 }
 
 export interface PlayerCreateInput {

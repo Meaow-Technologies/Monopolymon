@@ -31,7 +31,7 @@ import { emitEvent } from "./events.js";
 import {
   areTeammates,
   arrangeTeamSeats,
-  cancelTradesForPlayer,
+  cancelAllTrades,
   chargePayment,
   checkVictory,
   executeBankruptcy,
@@ -39,7 +39,10 @@ import {
   getActivePlayers,
   getCurrentPlayer,
   getPlayer,
+  isAuctionPropertyValid,
   ok,
+  pruneQueuedAuctionsForPlayer,
+  unpauseGame,
 } from "./helpers.js";
 import { createRulesConfig, getAuctionOpeningBid, type CustomRulesOverrides } from "./modes.js";
 import { defaultRng, randomInt, shuffle, type Rng } from "./rng.js";
@@ -53,13 +56,42 @@ import type {
   GameState,
   PlayerCreateInput,
   PlayerState,
-  PropertyGroupId,
-  RulesConfig,
   SpeedDieFace,
   TradeOfferSide,
 } from "./types.js";
 
 const SPEED_DIE_FACES: readonly SpeedDieFace[] = ["1", "2", "3", "bus", "bus", "m1"];
+
+/** Current time on the game's timer clock (frozen at pausedAtMs while paused). */
+function timerNow(state: GameState, nowMs: number): number {
+  return state.paused && state.pausedAtMs !== null ? Math.min(nowMs, state.pausedAtMs) : nowMs;
+}
+
+/**
+ * Suspends the turn timer while the phase is an auction or debt, and shifts
+ * `turnStartedAtMs` by the suspended duration when the turn resumes.
+ */
+function updateTurnTimerSuspension(state: GameState, nowMs: number): void {
+  if (state.phase.kind === "game_over") {
+    state.turnTimerSuspendedAtMs = null;
+    return;
+  }
+  if (state.phase.kind === "auction" || state.phase.kind === "debt") {
+    if (state.turnTimerSuspendedAtMs === null) {
+      state.turnTimerSuspendedAtMs = timerNow(state, nowMs);
+    }
+    return;
+  }
+  if (state.turnTimerSuspendedAtMs !== null) {
+    state.turnStartedAtMs += Math.max(0, timerNow(state, nowMs) - state.turnTimerSuspendedAtMs);
+    state.turnTimerSuspendedAtMs = null;
+  }
+}
+
+/** True for an integer board space position (0..39). */
+function isValidBoardPosition(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < BOARD_SIZE;
+}
 
 export interface CreateGameOptions {
   id: string;
@@ -136,7 +168,6 @@ export function createGame(options: CreateGameOptions): GameState {
     properties,
     currentPlayerIndex: 0,
     round: 1,
-    turnsInRound: 0,
     phase: { kind: "pre_roll" },
     extraTurnGranted: false,
     lastRoll: null,
@@ -150,13 +181,14 @@ export function createGame(options: CreateGameOptions): GameState {
     elapsedActiveMs: 0,
     clockStartedAtMs: nowMs,
     turnStartedAtMs: nowMs,
+    turnTimerSuspendedAtMs: null,
+    pausedAtMs: null,
     createdAtMs: nowMs,
     nextTradeSeq: 1,
     nextEventSeq: 1,
-    events: [],
     auctionQueue: [],
-    pendingM1Move: false,
-    pendingTurnEndAfterPhase: false,
+    pendingM1PlayerId: null,
+    turnTimeoutCharged: false,
   };
 
   emitEvent(
@@ -220,7 +252,7 @@ function sendToJail(
   player.jailAttempts = 0;
   player.consecutiveDoubles = 0;
   state.extraTurnGranted = false;
-  state.pendingM1Move = false;
+  if (state.pendingM1PlayerId === player.id) state.pendingM1PlayerId = null;
   state.phase = { kind: "post_roll" };
   events.push(
     emitEvent(state, nowMs, "sent_to_jail", `${player.name} was sent to Jail (${reason}).`, player.id, {
@@ -329,7 +361,7 @@ function resolveCurrentSpace(
       return;
 
     case "casino":
-      state.pendingM1Move = false;
+      if (state.pendingM1PlayerId === player.id) state.pendingM1PlayerId = null;
       state.phase = {
         kind: "casino",
         playerId: player.id,
@@ -473,10 +505,18 @@ function finishLandingOrRunM1(
   events: GameEvent[],
   depth: number,
 ): void {
-  if (player.bankrupt || state.phase.kind === "game_over") return;
+  if (state.phase.kind === "game_over") {
+    if (state.pendingM1PlayerId === player.id) state.pendingM1PlayerId = null;
+    return;
+  }
+  if (player.bankrupt) {
+    if (state.pendingM1PlayerId === player.id) state.pendingM1PlayerId = null;
+    state.phase = { kind: "post_roll" };
+    return;
+  }
 
-  if (state.pendingM1Move) {
-    state.pendingM1Move = false;
+  if (state.pendingM1PlayerId === player.id) {
+    state.pendingM1PlayerId = null;
     // Nearest unowned company first; otherwise nearest opponent-owned company
     const nextUnowned = findNextPosition(player.position, (pos) => {
       const sp = getSpace(pos);
@@ -553,6 +593,7 @@ function payEachOpponent(
   targets: string[],
   perTargetAmount: number,
   source: string,
+  diceTotal: number,
   nowMs: number,
   rng: Rng,
   events: GameEvent[],
@@ -565,13 +606,17 @@ function payEachOpponent(
     if (!target || target.bankrupt || target.id === payer.id) continue;
 
     // monopoly-game.io: if payer cannot cover the entire bill, enter debt for the full remaining amount
-    const remainingTotal = perTargetAmount * (1 + queue.filter((id) => {
-      const p = getPlayer(state, id);
-      return p && !p.bankrupt && p.id !== payer.id;
-    }).length);
+    const remainingTargets = [
+      targetId,
+      ...queue.filter((id) => {
+        const p = getPlayer(state, id);
+        return p !== undefined && !p.bankrupt && p.id !== payer.id;
+      }),
+    ];
+    const remainingTotal = perTargetAmount * remainingTargets.length;
 
     if (payer.cash < remainingTotal) {
-      const paid = chargePayment(
+      chargePayment(
         state,
         payer,
         null,
@@ -582,12 +627,13 @@ function payEachOpponent(
         events,
         {
           type: "pay_each_remaining",
-          remainingTargets: [targetId, ...queue],
+          remainingTargets,
           perTargetAmount,
           source,
+          diceTotal,
         },
       );
-      if (!paid) return;
+      return;
     }
 
     payer.cash -= perTargetAmount;
@@ -603,7 +649,87 @@ function payEachOpponent(
       ),
     );
   }
-  finishLandingOrRunM1(state, payer, state.lastRoll?.total ?? 0, nowMs, rng, events, depth);
+  finishLandingOrRunM1(state, payer, diceTotal, nowMs, rng, events, depth);
+}
+
+/** Collects a fixed amount from every active opponent sequentially (collect_from_each / birthday). */
+function collectFromOpponents(
+  state: GameState,
+  collector: PlayerState,
+  targets: string[],
+  perTargetAmount: number,
+  source: string,
+  diceTotal: number,
+  nowMs: number,
+  rng: Rng,
+  events: GameEvent[],
+  depth: number,
+): void {
+  const queue = targets.slice();
+  while (queue.length > 0) {
+    const targetId = queue.shift()!;
+    if (targetId === collector.id) continue;
+    const target = getPlayer(state, targetId);
+    if (!target || target.bankrupt) continue;
+
+    const partial = Math.min(target.cash, perTargetAmount);
+    if (partial > 0) {
+      target.cash -= partial;
+      collector.cash += partial;
+      events.push(
+        emitEvent(
+          state,
+          nowMs,
+          "info",
+          `${target.name} paid $${partial.toLocaleString()} to ${collector.name} (${source}).`,
+          target.id,
+          { targetId: target.id, collectorId: collector.id, amount: partial },
+        ),
+      );
+    }
+
+    const shortfall = perTargetAmount - partial;
+    if (shortfall > 0) {
+      const remainingTargets = queue.filter((id) => {
+        const p = getPlayer(state, id);
+        return p !== undefined && !p.bankrupt && p.id !== collector.id;
+      });
+      const phaseBefore = state.phase;
+      const paid = chargePayment(
+        state,
+        target,
+        collector,
+        shortfall,
+        source,
+        false,
+        nowMs,
+        events,
+        {
+          type: "collect_remaining",
+          remainingTargets,
+          perTargetAmount,
+          source,
+          collectorId: collector.id,
+          diceTotal,
+        },
+      );
+      // A newly opened debt pauses this queue; the outer debt phase staying active does not.
+      if (state.phase !== phaseBefore && state.phase.kind === "debt") return;
+      if (paid) {
+        events.push(
+          emitEvent(
+            state,
+            nowMs,
+            "info",
+            `${target.name} paid $${shortfall.toLocaleString()} to ${collector.name} (${source}).`,
+            target.id,
+            { targetId: target.id, collectorId: collector.id, amount: shortfall },
+          ),
+        );
+      }
+    }
+  }
+  finishLandingOrRunM1(state, collector, diceTotal, nowMs, rng, events, depth);
 }
 
 function resolveChanceCard(
@@ -661,40 +787,38 @@ function resolveChanceCard(
       const opponents = getActivePlayers(state)
         .filter((p) => p.id !== player.id)
         .map((p) => p.id);
-      payEachOpponent(state, player, opponents, 500, "Chance: Pay Each Player", nowMs, rng, events, depth);
+      payEachOpponent(
+        state,
+        player,
+        opponents,
+        500,
+        "Chance: Pay Each Player",
+        diceTotal,
+        nowMs,
+        rng,
+        events,
+        depth,
+      );
       return;
     }
 
     case "collect_from_each":
     case "birthday": {
-      const opponents = getActivePlayers(state).filter((p) => p.id !== player.id);
-      const shortOpponents: Array<{ opp: PlayerState; shortfall: number }> = [];
-      for (const opp of opponents) {
-        const paid = Math.min(opp.cash, 500);
-        opp.cash -= paid;
-        player.cash += paid;
-        if (paid < 500) {
-          shortOpponents.push({ opp, shortfall: 500 - paid });
-        }
-      }
-      if (shortOpponents.length > 0) {
-        const first = shortOpponents[0]!;
-        const okPaid = chargePayment(
-          state,
-          first.opp,
-          player,
-          first.shortfall,
-          `Chance: ${CHANCE_CARDS[cardId].title}`,
-          false,
-          nowMs,
-          events,
-          { type: "post_roll" },
-        );
-        if (!okPaid && state.phase.kind === "debt") {
-          return;
-        }
-      }
-      finishLandingOrRunM1(state, player, diceTotal, nowMs, rng, events, depth);
+      const opponents = getActivePlayers(state)
+        .filter((p) => p.id !== player.id)
+        .map((p) => p.id);
+      collectFromOpponents(
+        state,
+        player,
+        opponents,
+        500,
+        `Chance: ${CHANCE_CARDS[cardId].title}`,
+        diceTotal,
+        nowMs,
+        rng,
+        events,
+        depth,
+      );
       return;
     }
 
@@ -878,11 +1002,7 @@ function startAuction(
       ),
     );
     if (reason === "mortgage_expired" || reason === "own_mortgage") {
-      const prop = state.properties[position]!;
-      prop.ownerId = null;
-      prop.buildingLevel = 0;
-      prop.mortgaged = false;
-      prop.mortgageRoundsLeft = null;
+      releaseMortgageAuctionProperty(state, position, originPlayerId);
     }
     return false;
   }
@@ -900,7 +1020,7 @@ function startAuction(
     passedPlayerIds: [],
     increments: state.rules.auctionIncrements,
     hasBid: false,
-    deadlineMs: nowMs + state.rules.auctionBidTimerSeconds * 1000,
+    deadlineMs: timerNow(state, nowMs) + state.rules.auctionBidTimerSeconds * 1000,
     resumePhase,
   };
 
@@ -910,12 +1030,13 @@ function startAuction(
   }
 
   state.phase = auction;
+  const discountPct = Math.round((1 - state.rules.auctionOpeningPriceRatio) * 100);
   events.push(
     emitEvent(
       state,
       nowMs,
       "auction_started",
-      `Auction started for ${company.name} (listed $${company.price.toLocaleString()})! Opening bid: $${openingBid.toLocaleString()} (90% off). ${getPlayer(state, eligibleOrder[0]!)?.name} bids first.`,
+      `Auction started for ${company.name} (listed $${company.price.toLocaleString()})! Opening bid: $${openingBid.toLocaleString()} (${discountPct}% off). ${getPlayer(state, eligibleOrder[0]!)?.name} bids first.`,
       eligibleOrder[0]!,
       { position, openingBid, reason },
     ),
@@ -923,84 +1044,86 @@ function startAuction(
   return true;
 }
 
-function finalizeAuction(
+/**
+ * An expired/own mortgage auction with no sale returns the property to the bank.
+ * If the property was already transferred elsewhere (e.g. 2v2 teammate inheritance),
+ * the new owner is left untouched.
+ */
+function releaseMortgageAuctionProperty(
   state: GameState,
-  auction: AuctionState,
+  position: number,
+  originPlayerId: string | null,
+): void {
+  const prop = state.properties[position];
+  if (!prop) return;
+  if (prop.ownerId !== null && prop.ownerId !== originPlayerId) return;
+  prop.ownerId = null;
+  prop.buildingLevel = 0;
+  prop.mortgaged = false;
+  prop.mortgageRoundsLeft = null;
+}
+
+/**
+ * Activates the next still-valid queued auction, dropping entries whose property is
+ * no longer eligible. Returns true when a new auction became the active phase.
+ */
+function drainAuctionQueue(
+  state: GameState,
   nowMs: number,
   events: GameEvent[],
-): void {
-  const company = getCompany(auction.position);
-  const prop = state.properties[auction.position]!;
-
-  if (auction.highestBidderId) {
-    const winner = getPlayer(state, auction.highestBidderId)!;
-    if (winner.cash >= auction.currentBid) {
-      winner.cash -= auction.currentBid;
-      prop.ownerId = winner.id;
-      prop.buildingLevel = 0;
-      prop.mortgaged = false;
-      prop.mortgageRoundsLeft = null;
+): boolean {
+  while (state.auctionQueue.length > 0) {
+    const next = state.auctionQueue.shift()!;
+    if (!isAuctionPropertyValid(state, next)) {
       events.push(
         emitEvent(
           state,
           nowMs,
-          "auction_won",
-          `${winner.name} won ${company.name} at auction for $${auction.currentBid.toLocaleString()}!`,
-          winner.id,
-          { position: auction.position, amount: auction.currentBid },
+          "info",
+          `Skipped stale queued auction for ${getCompany(next.position).name}: the property is no longer eligible.`,
+          undefined,
+          { position: next.position, reason: next.reason, dropped: true },
         ),
       );
-    } else {
-      const paid = chargePayment(
-        state,
-        winner,
-        null,
-        auction.currentBid,
-        `Auction win: ${company.name}`,
-        false,
-        nowMs,
-        events,
-        {
-          type: "auction_win",
-          position: auction.position,
-          auctionOriginPlayerId: auction.originPlayerId,
-          reason: auction.reason,
-          resumePhase: auction.resumePhase,
-        },
-      );
-      if (!paid && state.phase.kind === "debt") {
-        return;
-      }
-      if (paid) {
-        prop.ownerId = winner.id;
-        prop.buildingLevel = 0;
-        prop.mortgaged = false;
-        prop.mortgageRoundsLeft = null;
-      }
+      continue;
     }
-  } else {
-    if (auction.reason === "mortgage_expired" || auction.reason === "own_mortgage") {
-      prop.ownerId = null;
-      prop.buildingLevel = 0;
-      prop.mortgaged = false;
-      prop.mortgageRoundsLeft = null;
-    }
-    events.push(
-      emitEvent(
-        state,
-        nowMs,
-        "auction_unsold",
-        `No bids placed for ${company.name}. It remains unowned.`,
-        undefined,
-        { position: auction.position },
-      ),
-    );
-  }
 
-  // Drain queued auctions (e.g. multiple expired mortgages on the same round tick)
-  if (state.auctionQueue.length > 0) {
-    const next = state.auctionQueue.shift()!;
-    next.deadlineMs = nowMs + state.rules.auctionBidTimerSeconds * 1000;
+    const seen = new Set<string>();
+    next.eligibleOrder = next.eligibleOrder.filter((id) => {
+      if (seen.has(id)) return false;
+      seen.add(id);
+      const p = getPlayer(state, id);
+      if (!p || p.bankrupt) return false;
+      if (next.reason === "declined" && state.rules.auctionExcludeDecliner && id === next.originPlayerId) {
+        return false;
+      }
+      if (next.reason === "own_mortgage" && id === next.originPlayerId) return false;
+      return true;
+    });
+    next.highestBidderId = null;
+    next.hasBid = false;
+    next.currentBid = next.openingBid;
+    next.passedPlayerIds = [];
+    next.currentBidderIndex = 0;
+
+    if (next.eligibleOrder.length === 0) {
+      if (next.reason !== "declined") {
+        releaseMortgageAuctionProperty(state, next.position, next.originPlayerId);
+      }
+      events.push(
+        emitEvent(
+          state,
+          nowMs,
+          "auction_unsold",
+          `Auction for ${getCompany(next.position).name} had no eligible bidders; it remains unowned.`,
+          undefined,
+          { position: next.position },
+        ),
+      );
+      continue;
+    }
+
+    next.deadlineMs = timerNow(state, nowMs) + state.rules.auctionBidTimerSeconds * 1000;
     state.phase = next;
     const nextCompany = getCompany(next.position);
     events.push(
@@ -1013,15 +1136,235 @@ function finalizeAuction(
         { position: next.position, openingBid: next.openingBid, reason: next.reason },
       ),
     );
+    return true;
+  }
+  return false;
+}
+
+/** Resumes the interrupted phase after an auction (and every queued auction) resolves. */
+function resumeAfterAuction(
+  state: GameState,
+  resumePhase: AuctionState["resumePhase"],
+  nowMs: number,
+  rng: Rng,
+  events: GameEvent[],
+): void {
+  if (resumePhase === "post_roll") {
+    // Leave the auction phase before resolving an M1 bonus move / landing decisions.
+    state.phase = { kind: "post_roll" };
+    const current = getCurrentPlayer(state);
+    finishLandingOrRunM1(state, current, state.lastRoll?.total ?? 0, nowMs, rng, events, 0);
+    return;
+  }
+  state.pendingM1PlayerId = null;
+  const current = getCurrentPlayer(state);
+  state.phase = { kind: current.inJail ? "jail_turn" : "pre_roll" };
+}
+
+/**
+ * Removes a player from the active auction and all queued auctions after bankruptcy/surrender.
+ * Adjusts bidder order, voids an invalid highest bid, and finalizes when nobody can bid.
+ */
+function removePlayerFromAuctions(
+  state: GameState,
+  playerId: string,
+  nowMs: number,
+  rng: Rng,
+  events: GameEvent[],
+): void {
+  pruneQueuedAuctionsForPlayer(state, playerId);
+  if (state.phase.kind !== "auction") return;
+  const auction = state.phase;
+
+  // The property itself became ineligible (e.g. its owner went bankrupt during an expired-mortgage auction).
+  if (!isAuctionPropertyValid(state, auction)) {
+    auction.highestBidderId = null;
+    auction.hasBid = false;
+    auction.currentBid = auction.openingBid;
+    finalizeAuction(state, auction, nowMs, events, rng);
     return;
   }
 
-  if (auction.resumePhase === "pre_roll" || auction.resumePhase === "after_mortgage_tick") {
-    const current = getCurrentPlayer(state);
-    state.phase = { kind: current.inJail ? "jail_turn" : "pre_roll" };
-  } else {
-    state.phase = { kind: "post_roll" };
+  const wasHighest = auction.highestBidderId === playerId;
+  const idx = auction.eligibleOrder.indexOf(playerId);
+  if (idx === -1 && !wasHighest) {
+    // Not a participant (excluded decliner or already passed): leave the bid clock alone.
+    return;
   }
+  if (wasHighest) {
+    auction.highestBidderId = null;
+    auction.hasBid = false;
+    auction.currentBid = auction.openingBid;
+  }
+
+  if (idx !== -1 || wasHighest) {
+    events.push(
+      emitEvent(
+        state,
+        nowMs,
+        "info",
+        `${getPlayer(state, playerId)?.name ?? playerId} is no longer active in the auction.`,
+        playerId,
+        { position: auction.position },
+      ),
+    );
+  }
+  if (idx !== -1) {
+    auction.eligibleOrder.splice(idx, 1);
+    if (idx < auction.currentBidderIndex) auction.currentBidderIndex -= 1;
+  }
+
+  if (auction.highestBidderId !== null && !auction.eligibleOrder.includes(auction.highestBidderId)) {
+    auction.highestBidderId = null;
+    auction.hasBid = false;
+    auction.currentBid = auction.openingBid;
+  }
+
+  if (auction.eligibleOrder.length === 0) {
+    finalizeAuction(state, auction, nowMs, events, rng);
+    return;
+  }
+  if (auction.eligibleOrder.length === 1 && auction.hasBid) {
+    finalizeAuction(state, auction, nowMs, events, rng);
+    return;
+  }
+
+  if (auction.currentBidderIndex >= auction.eligibleOrder.length) auction.currentBidderIndex = 0;
+  if (auction.currentBidderIndex < 0) auction.currentBidderIndex = 0;
+  auction.deadlineMs = timerNow(state, nowMs) + state.rules.auctionBidTimerSeconds * 1000;
+}
+
+/** Self-heals an active auction that still lists missing/bankrupt bidders. */
+function sanitizeActiveAuction(state: GameState, nowMs: number, rng: Rng, events: GameEvent[]): void {
+  if (state.phase.kind !== "auction") return;
+  const inactive = state.phase.eligibleOrder.filter((id) => {
+    const p = getPlayer(state, id);
+    return !p || p.bankrupt;
+  });
+  for (const id of inactive) {
+    if (state.phase.kind !== "auction") return;
+    removePlayerFromAuctions(state, id, nowMs, rng, events);
+  }
+  if (state.phase.kind !== "auction") return;
+  const auction = state.phase;
+  if (auction.eligibleOrder.length === 0) {
+    finalizeAuction(state, auction, nowMs, events, rng);
+    return;
+  }
+  if (auction.currentBidderIndex < 0 || auction.currentBidderIndex >= auction.eligibleOrder.length) {
+    auction.currentBidderIndex =
+      ((auction.currentBidderIndex % auction.eligibleOrder.length) + auction.eligibleOrder.length) %
+      auction.eligibleOrder.length;
+  }
+}
+
+function finalizeAuction(
+  state: GameState,
+  auction: AuctionState,
+  nowMs: number,
+  events: GameEvent[],
+  rng: Rng,
+): void {
+  const company = getCompany(auction.position);
+  const prop = state.properties[auction.position]!;
+  let sold = false;
+
+  if (auction.highestBidderId) {
+    const winner = getPlayer(state, auction.highestBidderId);
+    if (winner && !winner.bankrupt) {
+      if (winner.cash >= auction.currentBid) {
+        winner.cash -= auction.currentBid;
+        prop.ownerId = winner.id;
+        prop.buildingLevel = 0;
+        prop.mortgaged = false;
+        prop.mortgageRoundsLeft = null;
+        sold = true;
+        events.push(
+          emitEvent(
+            state,
+            nowMs,
+            "auction_won",
+            `${winner.name} won ${company.name} at auction for $${auction.currentBid.toLocaleString()}!`,
+            winner.id,
+            { position: auction.position, amount: auction.currentBid },
+          ),
+        );
+      } else {
+        const paid = chargePayment(
+          state,
+          winner,
+          null,
+          auction.currentBid,
+          `Auction win: ${company.name}`,
+          false,
+          nowMs,
+          events,
+          {
+            type: "auction_win",
+            position: auction.position,
+            auctionOriginPlayerId: auction.originPlayerId,
+            reason: auction.reason,
+            resumePhase: auction.resumePhase,
+          },
+        );
+        if (!paid && state.phase.kind === "debt") {
+          // Park queued auctions with the debt so no queue sits outside an auction phase.
+          if (state.auctionQueue.length > 0 && state.phase.onResolved.type === "auction_win") {
+            state.phase.onResolved.queuedAuctions = state.auctionQueue;
+            state.auctionQueue = [];
+          }
+          return;
+        }
+        if (paid) {
+          prop.ownerId = winner.id;
+          prop.buildingLevel = 0;
+          prop.mortgaged = false;
+          prop.mortgageRoundsLeft = null;
+          sold = true;
+          events.push(
+            emitEvent(
+              state,
+              nowMs,
+              "auction_won",
+              `${winner.name} won ${company.name} at auction for $${auction.currentBid.toLocaleString()}!`,
+              winner.id,
+              { position: auction.position, amount: auction.currentBid },
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  if (state.phase.kind === "game_over") {
+    state.auctionQueue = [];
+    return;
+  }
+
+  if (!sold) {
+    if (auction.reason === "mortgage_expired" || auction.reason === "own_mortgage") {
+      releaseMortgageAuctionProperty(state, auction.position, auction.originPlayerId);
+    }
+    events.push(
+      emitEvent(
+        state,
+        nowMs,
+        "auction_unsold",
+        auction.highestBidderId
+          ? `Auction for ${company.name} ended without a sale; the winner could not complete payment.`
+          : `No bids placed for ${company.name}. It remains unowned.`,
+        undefined,
+        { position: auction.position },
+      ),
+    );
+  }
+
+  // Drain queued auctions (e.g. multiple expired mortgages on the same round tick)
+  if (!drainAuctionQueue(state, nowMs, events)) {
+    resumeAfterAuction(state, auction.resumePhase, nowMs, rng, events);
+  }
+  settleIfCurrentBankrupt(state, nowMs, events);
+  expireInvalidTrades(state, nowMs, events);
 }
 
 /** Rolls the dice for the current player (either normal pre_roll or attempting doubles in Jail). */
@@ -1036,11 +1379,13 @@ export function rollDice(
 
   const player = getCurrentPlayer(state);
   if (player.id !== playerId) return fail("It is not your turn.");
+  if (player.bankrupt) return fail("You are bankrupt and can no longer take actions.");
   if (state.phase.kind !== "pre_roll" && state.phase.kind !== "jail_turn") {
     return fail(`Cannot roll dice during phase "${state.phase.kind}".`);
   }
 
   const events: GameEvent[] = [];
+  state.pendingM1PlayerId = null;
   player.consecutiveTimeouts = 0;
 
   if (state.phase.kind === "jail_turn") {
@@ -1066,7 +1411,7 @@ export function rollDice(
       );
       const move = advanceBy(player.position, roll.die1 + roll.die2);
       moveAndResolve(state, player, move.position, move.passedGo, roll.total, nowMs, rng, events);
-      return ok(events);
+      return settleAndOk(state, nowMs, events);
     }
 
     player.jailAttempts += 1;
@@ -1097,7 +1442,7 @@ export function rollDice(
         const move = advanceBy(player.position, roll.die1 + roll.die2);
         moveAndResolve(state, player, move.position, move.passedGo, roll.total, nowMs, rng, events);
       }
-      return ok(events);
+      return settleAndOk(state, nowMs, events);
     }
 
     events.push(
@@ -1110,7 +1455,7 @@ export function rollDice(
       ),
     );
     state.phase = { kind: "post_roll" };
-    return ok(events);
+    return settleAndOk(state, nowMs, events);
   }
 
   // Normal roll (possibly with Speed Die)
@@ -1133,14 +1478,14 @@ export function rollDice(
     player.consecutiveDoubles = 0;
     state.extraTurnGranted = false;
     state.phase = { kind: "speed_triple_choice", playerId: player.id };
-    return ok(events);
+    return settleAndOk(state, nowMs, events);
   }
 
   if (roll.isDoubles) {
     player.consecutiveDoubles += 1;
     if (player.consecutiveDoubles >= 3) {
       sendToJail(state, player, "rolled doubles 3 times in a row", nowMs, events);
-      return ok(events);
+      return settleAndOk(state, nowMs, events);
     }
     state.extraTurnGranted = true;
   } else {
@@ -1155,16 +1500,16 @@ export function rollDice(
       die1: roll.die1,
       die2: roll.die2,
     };
-    return ok(events);
+    return settleAndOk(state, nowMs, events);
   }
 
   if (roll.speedDie === "m1") {
-    state.pendingM1Move = true;
+    state.pendingM1PlayerId = player.id;
   }
 
   const move = advanceBy(player.position, roll.total);
   moveAndResolve(state, player, move.position, move.passedGo, roll.total, nowMs, rng, events);
-  return ok(events);
+  return settleAndOk(state, nowMs, events);
 }
 
 /** Resolves Speed Die BUS choice: move die1, die2, or their sum. */
@@ -1181,6 +1526,7 @@ export function chooseSpeedBusMove(
   if (state.phase.playerId !== playerId) return fail("It is not your BUS choice.");
 
   const player = getCurrentPlayer(state);
+  if (player.bankrupt) return fail("You are bankrupt and can no longer take actions.");
   const steps =
     choice === "die1"
       ? state.phase.die1
@@ -1196,7 +1542,7 @@ export function chooseSpeedBusMove(
   ];
   const move = advanceBy(player.position, steps);
   moveAndResolve(state, player, move.position, move.passedGo, steps, nowMs, rng, events);
-  return ok(events);
+  return settleAndOk(state, nowMs, events);
 }
 
 /** Resolves Speed Die Triple choice: jump to any board space (0..39). */
@@ -1216,6 +1562,7 @@ export function chooseSpeedTripleTarget(
   }
 
   const player = getCurrentPlayer(state);
+  if (player.bankrupt) return fail("You are bankrupt and can no longer take actions.");
   const events: GameEvent[] = [];
   const move = advanceTo(player.position, targetPosition);
   moveAndResolve(
@@ -1228,17 +1575,23 @@ export function chooseSpeedTripleTarget(
     rng,
     events,
   );
-  return ok(events);
+  return settleAndOk(state, nowMs, events);
 }
 
 /** Purchases the unowned company the current player landed on. */
-export function buyProperty(state: GameState, playerId: string, nowMs = Date.now()): ActionResult {
+export function buyProperty(
+  state: GameState,
+  playerId: string,
+  nowMs = Date.now(),
+  rng: Rng = defaultRng,
+): ActionResult {
   const blocked = ensureNotPausedOrOver(state);
   if (blocked) return fail(blocked);
   if (state.phase.kind !== "buy_decision") return fail("No property purchase decision is active.");
   if (state.phase.playerId !== playerId) return fail("It is not your purchase decision.");
 
-  const player = getPlayer(state, playerId)!;
+  const player = getPlayer(state, playerId);
+  if (!player || player.bankrupt) return fail("Player is not active in this game.");
   const company = getCompany(state.phase.position);
   if (player.cash < state.phase.price) {
     return fail(`Insufficient cash ($${player.cash.toLocaleString()} < $${state.phase.price.toLocaleString()}).`);
@@ -1262,19 +1615,25 @@ export function buyProperty(state: GameState, playerId: string, nowMs = Date.now
     ),
   ];
 
-  // If M1 bonus move was pending and player hasn't moved yet, finish M1 move? Actually M1 stops on landing.
-  state.phase = { kind: "post_roll" };
-  return ok(events);
+  // Resume the Mr. Monopoly bonus move for the same player, if this landing opened a decision.
+  finishLandingOrRunM1(state, player, state.lastRoll?.total ?? 0, nowMs, rng, events, 0);
+  return settleAndOk(state, nowMs, events);
 }
 
 /** Declines buying the unowned company, starting a round-robin auction at 10% of listed price. */
-export function declineProperty(state: GameState, playerId: string, nowMs = Date.now()): ActionResult {
+export function declineProperty(
+  state: GameState,
+  playerId: string,
+  nowMs = Date.now(),
+  rng: Rng = defaultRng,
+): ActionResult {
   const blocked = ensureNotPausedOrOver(state);
   if (blocked) return fail(blocked);
   if (state.phase.kind !== "buy_decision") return fail("No property purchase decision is active.");
   if (state.phase.playerId !== playerId) return fail("It is not your purchase decision.");
 
-  const player = getPlayer(state, playerId)!;
+  const player = getPlayer(state, playerId);
+  if (!player || player.bankrupt) return fail("Player is not active in this game.");
   const position = state.phase.position;
   const company = getCompany(position);
 
@@ -1291,9 +1650,9 @@ export function declineProperty(state: GameState, playerId: string, nowMs = Date
 
   const started = startAuction(state, position, "declined", player.id, "post_roll", nowMs, events);
   if (!started) {
-    state.phase = { kind: "post_roll" };
+    finishLandingOrRunM1(state, player, state.lastRoll?.total ?? 0, nowMs, rng, events, 0);
   }
-  return ok(events);
+  return settleAndOk(state, nowMs, events);
 }
 
 /**
@@ -1307,16 +1666,27 @@ export function placeAuctionBid(
   playerId: string,
   bid: { increment: number } | { amount: number },
   nowMs = Date.now(),
+  rng: Rng = defaultRng,
 ): ActionResult {
   const blocked = ensureNotPausedOrOver(state);
   if (blocked) return fail(blocked);
   if (state.phase.kind !== "auction") return fail("No auction is currently active.");
 
+  const preEvents: GameEvent[] = [];
+  sanitizeActiveAuction(state, nowMs, rng, preEvents);
+  if (state.phase.kind !== "auction") {
+    settleIfCurrentBankrupt(state, nowMs, preEvents);
+    expireInvalidTrades(state, nowMs, preEvents);
+    return ok(preEvents);
+  }
+
   const auction = state.phase;
   const currentBidderId = auction.eligibleOrder[auction.currentBidderIndex];
   if (currentBidderId !== playerId) return fail("It is not your turn to bid.");
 
-  const player = getPlayer(state, playerId)!;
+  const player = getPlayer(state, playerId);
+  if (!player || player.bankrupt) return fail("Player is not active in this auction.");
+  if (!auction.eligibleOrder.includes(playerId)) return fail("Player is not active in this auction.");
   const minInc = Math.min(...auction.increments);
   let targetAmount: number;
 
@@ -1350,6 +1720,7 @@ export function placeAuctionBid(
 
   const company = getCompany(auction.position);
   const events: GameEvent[] = [
+    ...preEvents,
     emitEvent(
       state,
       nowMs,
@@ -1362,48 +1733,71 @@ export function placeAuctionBid(
 
   // If only one eligible bidder remains, they win immediately
   if (auction.eligibleOrder.length === 1) {
-    finalizeAuction(state, auction, nowMs, events);
-    return ok(events);
+    finalizeAuction(state, auction, nowMs, events, rng);
+    return settleAndOk(state, nowMs, events);
   }
 
   auction.currentBidderIndex = (auction.currentBidderIndex + 1) % auction.eligibleOrder.length;
-  auction.deadlineMs = nowMs + state.rules.auctionBidTimerSeconds * 1000;
-  return ok(events);
+  auction.deadlineMs = timerNow(state, nowMs) + state.rules.auctionBidTimerSeconds * 1000;
+  return settleAndOk(state, nowMs, events);
 }
 
 /** Passes during an active round-robin auction, leaving the bidding for this property. */
-export function passAuction(state: GameState, playerId: string, nowMs = Date.now()): ActionResult {
+export function passAuction(
+  state: GameState,
+  playerId: string,
+  nowMs = Date.now(),
+  rng: Rng = defaultRng,
+): ActionResult {
   const blocked = ensureNotPausedOrOver(state);
   if (blocked) return fail(blocked);
   if (state.phase.kind !== "auction") return fail("No auction is currently active.");
 
+  const preEvents: GameEvent[] = [];
+  sanitizeActiveAuction(state, nowMs, rng, preEvents);
+  if (state.phase.kind !== "auction") {
+    settleIfCurrentBankrupt(state, nowMs, preEvents);
+    expireInvalidTrades(state, nowMs, preEvents);
+    return ok(preEvents);
+  }
+
   const auction = state.phase;
   const currentBidderId = auction.eligibleOrder[auction.currentBidderIndex];
-  if (currentBidderId !== playerId) return fail("It is not your turn to bid or pass.");
+  if (currentBidderId !== playerId) {
+    if (preEvents.length > 0) {
+      settleIfCurrentBankrupt(state, nowMs, preEvents);
+      expireInvalidTrades(state, nowMs, preEvents);
+      return ok(preEvents);
+    }
+    return fail("It is not your turn to bid or pass.");
+  }
 
-  const player = getPlayer(state, playerId)!;
+  const player = getPlayer(state, playerId);
+  if (!player || player.bankrupt) return fail("Player is not active in this auction.");
+  if (!auction.eligibleOrder.includes(playerId)) return fail("Player is not active in this auction.");
   auction.passedPlayerIds.push(playerId);
   auction.eligibleOrder.splice(auction.currentBidderIndex, 1);
 
   const events: GameEvent[] = [
+    ...preEvents,
     emitEvent(state, nowMs, "auction_passed", `${player.name} passed in the auction.`, player.id, {
       position: auction.position,
     }),
   ];
 
   if (auction.eligibleOrder.length === 0) {
-    finalizeAuction(state, auction, nowMs, events);
-    return ok(events);
+    finalizeAuction(state, auction, nowMs, events, rng);
+    return settleAndOk(state, nowMs, events);
   }
 
   if (auction.eligibleOrder.length === 1 && auction.hasBid) {
-    finalizeAuction(state, auction, nowMs, events);
-    return ok(events);
+    finalizeAuction(state, auction, nowMs, events, rng);
+    return settleAndOk(state, nowMs, events);
   }
 
   auction.currentBidderIndex = auction.currentBidderIndex % auction.eligibleOrder.length;
-  auction.deadlineMs = nowMs + state.rules.auctionBidTimerSeconds * 1000;
-  return ok(events);
+  auction.deadlineMs = timerNow(state, nowMs) + state.rules.auctionBidTimerSeconds * 1000;
+  return settleAndOk(state, nowMs, events);
 }
 
 /** Pays voluntary $500 fine to leave Jail before rolling. */
@@ -1414,6 +1808,7 @@ export function payJailFine(state: GameState, playerId: string, nowMs = Date.now
 
   const player = getCurrentPlayer(state);
   if (player.id !== playerId) return fail("It is not your turn.");
+  if (player.bankrupt) return fail("You are bankrupt and can no longer take actions.");
   if (player.cash < state.rules.jailFine) {
     return fail(`Insufficient cash to pay the $${state.rules.jailFine.toLocaleString()} fine.`);
   }
@@ -1442,6 +1837,7 @@ export function useJailFreeCard(state: GameState, playerId: string, nowMs = Date
 
   const player = getCurrentPlayer(state);
   if (player.id !== playerId) return fail("It is not your turn.");
+  if (player.bankrupt) return fail("You are bankrupt and can no longer take actions.");
   if (player.getOutOfJailFreeCards <= 0) {
     return fail("You do not hold a Get Out of Jail Free card.");
   }
@@ -1488,7 +1884,8 @@ export function playCasino(
     return fail("Casino picks must be integers from 1 to 6.");
   }
 
-  const player = getPlayer(state, playerId)!;
+  const player = getPlayer(state, playerId);
+  if (!player || player.bankrupt) return fail("Player is not active in this game.");
   const bet = state.phase.betAmount;
   if (player.cash < bet) {
     return fail(`Insufficient cash to place a $${bet.toLocaleString()} Casino bet.`);
@@ -1547,7 +1944,8 @@ export function skipCasino(state: GameState, playerId: string, nowMs = Date.now(
   if (state.phase.kind !== "casino") return fail("No Casino mini-game is active.");
   if (state.phase.playerId !== playerId) return fail("It is not your Casino turn.");
 
-  const player = getPlayer(state, playerId)!;
+  const player = getPlayer(state, playerId);
+  if (!player || player.bankrupt) return fail("Player is not active in this game.");
   state.phase = { kind: "post_roll" };
   return ok([
     emitEvent(state, nowMs, "casino_skipped", `${player.name} skipped the Casino.`, player.id),
@@ -1569,6 +1967,8 @@ export function buildUpgrade(
   if (state.phase.kind !== "pre_roll" && state.phase.kind !== "jail_turn") {
     return fail("Buildings can only be purchased before rolling the dice.");
   }
+  if (current.bankrupt) return fail("You are bankrupt and can no longer take actions.");
+  if (!isValidBoardPosition(position)) return fail("Invalid board position.");
 
   const space = getSpace(position);
   if (space.kind !== "company" || space.buildCost === null) {
@@ -1645,6 +2045,7 @@ export function sellBuilding(
   if (!allowedInDebt && !allowedOwnTurn) {
     return fail("You can only sell buildings on your turn or during your debt resolution.");
   }
+  if (!isValidBoardPosition(position)) return fail("Invalid board position.");
 
   const space = getSpace(position);
   if (space.kind !== "company" || space.buildCost === null) {
@@ -1669,7 +2070,7 @@ export function sellBuilding(
   const wasCorporation = prop.buildingLevel === 5;
   prop.buildingLevel = (prop.buildingLevel - 1) as 0 | 1 | 2 | 3 | 4 | 5;
   player.cash += refund;
-  player.soldBuildingThisTurn = true;
+  if (allowedOwnTurn) player.soldBuildingThisTurn = true;
 
   return ok([
     emitEvent(
@@ -1703,6 +2104,7 @@ export function mortgageProperty(
   if (!allowedInDebt && !allowedOwnTurn) {
     return fail("You can only mortgage properties on your turn or during your debt resolution.");
   }
+  if (!isValidBoardPosition(position)) return fail("Invalid board position.");
 
   const space = getSpace(position);
   if (space.kind !== "company") return fail("This space cannot be mortgaged.");
@@ -1735,7 +2137,7 @@ export function mortgageProperty(
     startAuction(state, position, "own_mortgage", player.id, resumePhase, nowMs, events);
   }
 
-  return ok(events);
+  return settleAndOk(state, nowMs, events);
 }
 
 /** Unmortgages a company by paying 60% of its listed price (50% + 10% fee). */
@@ -1757,6 +2159,7 @@ export function unmortgageProperty(
   if (!allowedOwnTurn) {
     return fail("You can only unmortgage properties on your own turn.");
   }
+  if (!isValidBoardPosition(position)) return fail("Invalid board position.");
 
   const space = getSpace(position);
   if (space.kind !== "company") return fail("This space is not a company.");
@@ -1786,6 +2189,60 @@ export function unmortgageProperty(
   ]);
 }
 
+/**
+ * Returns null when `proposerId` may currently propose or have a trade accepted, or an error message.
+ * Trades are only valid on the proposer's own turn (pre-roll, jail turn, buy decision) or while the
+ * proposer is the debtor resolving a debt.
+ */
+export function tradePhaseError(state: GameState, proposerId: string): string | null {
+  if (state.phase.kind === "debt") {
+    return state.phase.debtorId === proposerId
+      ? null
+      : "Trades can only be accepted or proposed during debt resolution by the debtor.";
+  }
+  if (
+    state.phase.kind === "pre_roll" ||
+    state.phase.kind === "jail_turn" ||
+    state.phase.kind === "buy_decision"
+  ) {
+    const current = getCurrentPlayer(state);
+    if (state.phase.kind === "buy_decision" && state.phase.playerId !== current.id) {
+      return "Trades can only be proposed before rolling, while deciding to buy, or during debt resolution.";
+    }
+    return current.id === proposerId ? null : "You can only trade on your own turn (or while resolving debt).";
+  }
+  return "Trades can only be proposed or accepted before rolling, while deciding to buy, or during debt resolution.";
+}
+
+/** Cancels the pending trade at `idx` and records the cancellation event. */
+function cancelPendingTradeAt(
+  state: GameState,
+  idx: number,
+  nowMs: number,
+  events: GameEvent[],
+): void {
+  const trade = state.pendingTrades[idx];
+  if (!trade) return;
+  state.pendingTrades.splice(idx, 1);
+  events.push(
+    emitEvent(state, nowMs, "trade_cancelled", `Trade ${trade.id} was cancelled.`, trade.fromPlayerId, {
+      tradeId: trade.id,
+    }),
+  );
+}
+
+/** Cancels pending trades that are no longer valid in the current phase. */
+function expireInvalidTrades(state: GameState, nowMs: number, events: GameEvent[]): void {
+  for (let i = state.pendingTrades.length - 1; i >= 0; i -= 1) {
+    const trade = state.pendingTrades[i]!;
+    const from = getPlayer(state, trade.fromPlayerId);
+    const to = getPlayer(state, trade.toPlayerId);
+    if (!from || from.bankrupt || !to || to.bankrupt || tradePhaseError(state, trade.fromPlayerId) !== null) {
+      cancelPendingTradeAt(state, i, nowMs, events);
+    }
+  }
+}
+
 /** Validates a trade proposal without mutating state. */
 export function validateTrade(
   state: GameState,
@@ -1799,19 +2256,8 @@ export function validateTrade(
   const to = getPlayer(state, toId);
   if (!from || from.bankrupt || !to || to.bankrupt) return "Both players must be active in the game.";
 
-  const allowedPhase =
-    state.phase.kind === "pre_roll" ||
-    state.phase.kind === "jail_turn" ||
-    state.phase.kind === "buy_decision" ||
-    state.phase.kind === "debt";
-  if (!allowedPhase) {
-    return "Trades can only be proposed before rolling, while deciding to buy, or during debt resolution.";
-  }
-
-  const isDebtTrader = state.phase.kind === "debt" && state.phase.debtorId === fromId;
-  if (!isDebtTrader && getCurrentPlayer(state).id !== fromId) {
-    return "You can only propose trades on your own turn (or while resolving debt).";
-  }
+  const phaseErr = tradePhaseError(state, fromId);
+  if (phaseErr) return phaseErr;
 
   if (from.tradesProposedThisTurn >= state.rules.maxTradesPerTurn) {
     return `Trade limit reached (${state.rules.maxTradesPerTurn} per turn).`;
@@ -1829,6 +2275,7 @@ export function validateTrade(
     const unique = new Set(side.properties);
     if (unique.size !== side.properties.length) return "Duplicate property in trade offer.";
     for (const pos of side.properties) {
+      if (!isValidBoardPosition(pos)) return `Position ${String(pos)} is not a tradeable company.`;
       const sp = getSpace(pos);
       if (sp.kind !== "company") return `Position ${pos} is not a tradeable company.`;
       const prop = state.properties[pos]!;
@@ -1914,20 +2361,42 @@ export function acceptTrade(
 
   const from = getPlayer(state, trade.fromPlayerId);
   const to = getPlayer(state, trade.toPlayerId);
+  const failEvents: GameEvent[] = [];
   if (!from || from.bankrupt || !to || to.bankrupt) {
-    state.pendingTrades.splice(idx, 1);
-    return fail("One of the traders is no longer active.");
+    cancelPendingTradeAt(state, idx, nowMs, failEvents);
+    return { ok: false, error: "One of the traders is no longer active.", events: failEvents };
+  }
+
+  const phaseErr = tradePhaseError(state, trade.fromPlayerId);
+  if (phaseErr) {
+    cancelPendingTradeAt(state, idx, nowMs, failEvents);
+    return { ok: false, error: `Trade offer expired: ${phaseErr}`, events: failEvents };
+  }
+
+  if (
+    !Number.isInteger(trade.offer.cash) ||
+    !Number.isInteger(trade.request.cash) ||
+    trade.offer.cash < 0 ||
+    trade.request.cash < 0
+  ) {
+    cancelPendingTradeAt(state, idx, nowMs, failEvents);
+    return {
+      ok: false,
+      error: "Trade cash amounts must be non-negative integers.",
+      events: failEvents,
+    };
   }
 
   // Re-validate cash, ownership, buildings, and mortgage constraints atomically
   const teammateTrade = areTeammates(state, from.id, to.id);
   if (from.cash < trade.offer.cash || to.cash < trade.request.cash) {
-    state.pendingTrades.splice(idx, 1);
-    return fail("A player no longer has enough cash for this trade.");
+    cancelPendingTradeAt(state, idx, nowMs, failEvents);
+    return { ok: false, error: "A player no longer has enough cash for this trade.", events: failEvents };
   }
 
   const verifySide = (side: TradeOfferSide, ownerId: string): string | null => {
     for (const pos of side.properties) {
+      if (!isValidBoardPosition(pos)) return "Invalid trade property.";
       const sp = getSpace(pos);
       if (sp.kind !== "company") return "Invalid trade property.";
       const prop = state.properties[pos]!;
@@ -1943,8 +2412,8 @@ export function acceptTrade(
   };
   const vErr = verifySide(trade.offer, from.id) ?? verifySide(trade.request, to.id);
   if (vErr) {
-    state.pendingTrades.splice(idx, 1);
-    return fail(vErr);
+    cancelPendingTradeAt(state, idx, nowMs, failEvents);
+    return { ok: false, error: vErr, events: failEvents };
   }
 
   // Execute swap
@@ -2034,7 +2503,8 @@ export function payDebt(
   const debt: DebtState = state.phase;
   if (debt.debtorId !== playerId) return fail("This debt does not belong to you.");
 
-  const debtor = getPlayer(state, debtorIdSafe(debt))!;
+  const debtor = getPlayer(state, debt.debtorId);
+  if (!debtor || debtor.bankrupt) return fail("The debtor is no longer active in this game.");
   if (debtor.cash < debt.amountOwed) {
     return fail(
       `Still short $${(debt.amountOwed - debtor.cash).toLocaleString()} (cash: $${debtor.cash.toLocaleString()}, owed: $${debt.amountOwed.toLocaleString()}).`,
@@ -2079,12 +2549,9 @@ export function payDebt(
     ),
   );
 
+  cancelAllTrades(state, nowMs, events);
   resumeAfterDebt(state, debtor, debt.onResolved, nowMs, rng, events);
-  return ok(events);
-}
-
-function debtorIdSafe(debt: DebtState): string {
-  return debt.debtorId;
+  return settleAndOk(state, nowMs, events);
 }
 
 function resumeAfterDebt(
@@ -2096,21 +2563,26 @@ function resumeAfterDebt(
   events: GameEvent[],
 ): void {
   switch (onResolved.type) {
-    case "post_roll":
-      state.phase = { kind: "post_roll" };
+    case "post_roll": {
+      if (getCurrentPlayer(state).id === debtor.id) {
+        finishLandingOrRunM1(state, debtor, state.lastRoll?.total ?? 0, nowMs, rng, events, 0);
+      } else {
+        state.phase = { kind: "post_roll" };
+      }
       return;
-    case "end_turn":
-      state.phase = { kind: "post_roll" };
-      advanceToNextTurn(state, nowMs, events);
-      return;
+    }
     case "auction_win": {
       const prop = state.properties[onResolved.position]!;
       prop.ownerId = debtor.id;
       prop.buildingLevel = 0;
       prop.mortgaged = false;
       prop.mortgageRoundsLeft = null;
-      state.phase =
-        onResolved.resumePhase === "post_roll" ? { kind: "post_roll" } : { kind: "pre_roll" };
+      if (onResolved.queuedAuctions && onResolved.queuedAuctions.length > 0) {
+        state.auctionQueue = [...onResolved.queuedAuctions, ...state.auctionQueue];
+      }
+      if (!drainAuctionQueue(state, nowMs, events)) {
+        resumeAfterAuction(state, onResolved.resumePhase, nowMs, rng, events);
+      }
       return;
     }
     case "after_jail_mandatory_fine": {
@@ -2134,8 +2606,132 @@ function resumeAfterDebt(
         const target = getPlayer(state, tid);
         if (target && !target.bankrupt && target.id !== debtor.id) {
           target.cash += onResolved.perTargetAmount;
+          events.push(
+            emitEvent(
+              state,
+              nowMs,
+              "info",
+              `${debtor.name} paid $${onResolved.perTargetAmount.toLocaleString()} to ${target.name} (${onResolved.source}).`,
+              debtor.id,
+              { targetId: target.id, amount: onResolved.perTargetAmount },
+            ),
+          );
+        } else {
+          // A target left the game while the debt was open: refund that share to the payer.
+          debtor.cash += onResolved.perTargetAmount;
+          events.push(
+            emitEvent(
+              state,
+              nowMs,
+              "info",
+              `${debtor.name} was refunded $${onResolved.perTargetAmount.toLocaleString()} for an eliminated target (${onResolved.source}).`,
+              debtor.id,
+              { refund: onResolved.perTargetAmount },
+            ),
+          );
         }
       }
+      finishLandingOrRunM1(
+        state,
+        debtor,
+        onResolved.diceTotal ?? state.lastRoll?.total ?? 0,
+        nowMs,
+        rng,
+        events,
+        0,
+      );
+      return;
+    }
+    case "collect_remaining": {
+      const collector = getPlayer(state, onResolved.collectorId);
+      if (!collector || collector.bankrupt || collector.id === debtor.id) {
+        state.phase = { kind: "post_roll" };
+        return;
+      }
+      collectFromOpponents(
+        state,
+        collector,
+        onResolved.remainingTargets,
+        onResolved.perTargetAmount,
+        onResolved.source,
+        onResolved.diceTotal,
+        nowMs,
+        rng,
+        events,
+        0,
+      );
+      return;
+    }
+  }
+}
+
+/**
+ * Resolves the continuation of a debt when its (non-current) debtor is eliminated
+ * without paying. The current player's interrupted action/turn continues.
+ */
+function resumeFailedDebt(
+  state: GameState,
+  debt: DebtState,
+  nowMs: number,
+  rng: Rng,
+  events: GameEvent[],
+): void {
+  const onResolved = debt.onResolved;
+  switch (onResolved.type) {
+    case "collect_remaining": {
+      const collector = getPlayer(state, onResolved.collectorId);
+      if (!collector || collector.bankrupt) {
+        state.phase = { kind: "post_roll" };
+        return;
+      }
+      collectFromOpponents(
+        state,
+        collector,
+        onResolved.remainingTargets,
+        onResolved.perTargetAmount,
+        onResolved.source,
+        onResolved.diceTotal,
+        nowMs,
+        rng,
+        events,
+        0,
+      );
+      return;
+    }
+    case "auction_win": {
+      const company = getCompany(onResolved.position);
+      if (onResolved.reason === "mortgage_expired" || onResolved.reason === "own_mortgage") {
+        releaseMortgageAuctionProperty(state, onResolved.position, onResolved.auctionOriginPlayerId);
+      }
+      events.push(
+        emitEvent(
+          state,
+          nowMs,
+          "auction_unsold",
+          `Auction for ${company.name} ended without a sale; the winner could not complete payment.`,
+          undefined,
+          { position: onResolved.position },
+        ),
+      );
+      if (onResolved.queuedAuctions && onResolved.queuedAuctions.length > 0) {
+        state.auctionQueue = [...onResolved.queuedAuctions, ...state.auctionQueue];
+      }
+      if (!drainAuctionQueue(state, nowMs, events)) {
+        resumeAfterAuction(state, onResolved.resumePhase, nowMs, rng, events);
+      }
+      return;
+    }
+    case "post_roll": {
+      const current = getCurrentPlayer(state);
+      if (!current.bankrupt) {
+        finishLandingOrRunM1(state, current, state.lastRoll?.total ?? 0, nowMs, rng, events, 0);
+      } else {
+        state.phase = { kind: "post_roll" };
+      }
+      return;
+    }
+    case "pay_each_remaining":
+    case "after_jail_mandatory_fine": {
       state.phase = { kind: "post_roll" };
       return;
     }
@@ -2147,41 +2743,37 @@ function isGameOver(state: GameState): boolean {
 }
 
 /** Voluntarily surrenders (bankrupts) a player. */
-export function surrender(state: GameState, playerId: string, nowMs = Date.now()): ActionResult {
+export function surrender(
+  state: GameState,
+  playerId: string,
+  nowMs = Date.now(),
+  rng: Rng = defaultRng,
+): ActionResult {
   if (state.phase.kind === "game_over") return fail("The game is already over.");
   const player = getPlayer(state, playerId);
   if (!player || player.bankrupt) return fail("Player is already eliminated.");
 
   const events: GameEvent[] = [];
-  const creditorId =
-    state.phase.kind === "debt" && state.phase.debtorId === playerId ? state.phase.creditorId : null;
+  const openDebt = state.phase.kind === "debt" ? state.phase : null;
+  const creditorId = openDebt && openDebt.debtorId === playerId ? openDebt.creditorId : null;
 
   executeBankruptcy(state, playerId, creditorId, "surrendered", nowMs, events);
 
+  if (!isGameOver(state)) {
+    // Remove the player from the live auction (possibly ending it) and every queued auction.
+    removePlayerFromAuctions(state, playerId, nowMs, rng, events);
+  }
   if (isGameOver(state)) {
+    expireInvalidTrades(state, nowMs, events);
     return ok(events);
   }
-
-  // If surrendered player had an open auction turn, auto-remove them
-  if (state.phase.kind === "auction") {
-    const idx = state.phase.eligibleOrder.indexOf(playerId);
-    if (idx !== -1) {
-      state.phase.eligibleOrder.splice(idx, 1);
-      if (state.phase.eligibleOrder.length === 0 || (state.phase.eligibleOrder.length === 1 && state.phase.hasBid)) {
-        finalizeAuction(state, state.phase, nowMs, events);
-      } else {
-        state.phase.currentBidderIndex %= state.phase.eligibleOrder.length;
-      }
-    }
-    return ok(events);
+  // If a non-current debtor surrendered, the current player's interrupted resolution continues.
+  if (openDebt && openDebt.debtorId === playerId && state.phase.kind === "debt") {
+    resumeFailedDebt(state, openDebt, nowMs, rng, events);
   }
-
-  if (getCurrentPlayer(state).id === playerId) {
-    advanceToNextTurn(state, nowMs, events);
-  } else if (state.phase.kind === "debt" && state.phase.debtorId === playerId) {
-    state.phase = { kind: "post_roll" };
-  }
-
+  updateTurnTimerSuspension(state, nowMs);
+  settleIfCurrentBankrupt(state, nowMs, events);
+  expireInvalidTrades(state, nowMs, events);
   return ok(events);
 }
 
@@ -2213,8 +2805,35 @@ function tickMortgagesForPlayer(
         { position: pos },
       ),
     );
+    // Park the countdown at max while the forced auction is active/queued so it is not stale.
+    const expiredProp = state.properties[pos]!;
+    expiredProp.mortgageRoundsLeft = state.rules.mortgageDurationRounds;
     startAuction(state, pos, "mortgage_expired", ownerId, "after_mortgage_tick", nowMs, events);
   }
+}
+
+/** Resets per-turn allowances/flags for the player whose turn is starting. */
+function resetTurnFlags(player: PlayerState): void {
+  player.tradesProposedThisTurn = 0;
+  player.builtGroupsThisTurn = [];
+  player.soldBuildingThisTurn = false;
+}
+
+/** Advances the turn when the current player was eliminated mid-action (not during a live auction). */
+function settleIfCurrentBankrupt(state: GameState, nowMs: number, events: GameEvent[]): void {
+  if (state.phase.kind === "game_over") return;
+  const current = getCurrentPlayer(state);
+  if (!current.bankrupt) return;
+  if (state.phase.kind === "auction") return;
+  advanceToNextTurn(state, nowMs, events);
+}
+
+/** Settles after a resolution, expires invalid trades, and returns the action result. */
+function settleAndOk(state: GameState, nowMs: number, events: GameEvent[]): ActionResult {
+  updateTurnTimerSuspension(state, nowMs);
+  settleIfCurrentBankrupt(state, nowMs, events);
+  expireInvalidTrades(state, nowMs, events);
+  return ok(events);
 }
 
 /** Advances play to the next active player (or grants extra turn on doubles). */
@@ -2222,15 +2841,18 @@ function advanceToNextTurn(state: GameState, nowMs: number, events: GameEvent[])
   if (checkVictory(state, nowMs, events)) return;
 
   const current = getCurrentPlayer(state);
-  current.tradesProposedThisTurn = 0;
-  current.builtGroupsThisTurn = [];
-  current.soldBuildingThisTurn = false;
-  cancelTradesForPlayer(state, current.id, nowMs, events);
+  resetTurnFlags(current);
+  cancelAllTrades(state, nowMs, events);
+  state.auctionQueue = [];
+  state.pendingM1PlayerId = null;
+  state.turnTimeoutCharged = false;
+  state.turnTimerSuspendedAtMs = null;
 
   if (!current.bankrupt && state.extraTurnGranted && !current.inJail) {
     state.extraTurnGranted = false;
     state.phase = { kind: "pre_roll" };
-    state.turnStartedAtMs = nowMs;
+    state.turnStartedAtMs = timerNow(state, nowMs);
+    resetTurnFlags(current);
     events.push(
       emitEvent(state, nowMs, "turn_started", `${current.name} gets an extra turn for rolling doubles!`, current.id),
     );
@@ -2250,10 +2872,10 @@ function advanceToNextTurn(state: GameState, nowMs: number, events: GameEvent[])
     state.round += 1;
   }
   state.currentPlayerIndex = nextIdx;
-  state.turnsInRound += 1;
-  state.turnStartedAtMs = nowMs;
+  state.turnStartedAtMs = timerNow(state, nowMs);
 
   const nextPlayer = getCurrentPlayer(state);
+  resetTurnFlags(nextPlayer);
   state.phase = { kind: nextPlayer.inJail ? "jail_turn" : "pre_roll" };
   events.push(
     emitEvent(
@@ -2268,6 +2890,7 @@ function advanceToNextTurn(state: GameState, nowMs: number, events: GameEvent[])
 
   // Decrement mortgage countdowns for the player starting their turn
   tickMortgagesForPlayer(state, nextPlayer.id, nowMs, events);
+  updateTurnTimerSuspension(state, nowMs);
 }
 
 /** Ends the current player's turn after resolving their roll. */
@@ -2280,10 +2903,11 @@ export function endTurn(state: GameState, playerId: string, nowMs = Date.now()):
 
   const current = getCurrentPlayer(state);
   if (current.id !== playerId) return fail("It is not your turn.");
+  if (current.bankrupt) return fail("You are bankrupt and can no longer take actions.");
 
   const events: GameEvent[] = [];
   advanceToNextTurn(state, nowMs, events);
-  return ok(events);
+  return settleAndOk(state, nowMs, events);
 }
 
 /** Requests a unanimous pause vote (30s timeout). */
@@ -2296,6 +2920,9 @@ export function requestPause(state: GameState, playerId: string, nowMs = Date.no
   if (!player || player.bankrupt) return fail("Only active players can request a pause.");
 
   const active = getActivePlayers(state).filter((p) => !p.isBot);
+  if (active.length === 0) {
+    return fail("No human players are available to pause the game.");
+  }
   const events: GameEvent[] = [
     emitEvent(
       state,
@@ -2350,6 +2977,7 @@ export function votePause(
 function pauseGameNow(state: GameState, nowMs: number, events: GameEvent[]): void {
   state.elapsedActiveMs = getActiveElapsedMs(state, nowMs);
   state.paused = true;
+  state.pausedAtMs = nowMs;
   state.pauseVote = null;
   state.resumeConfirmations = [];
   events.push(emitEvent(state, nowMs, "game_paused", "Game paused! All players must confirm to resume."));
@@ -2371,10 +2999,7 @@ export function confirmResume(state: GameState, playerId: string, nowMs = Date.n
 
   const activeHumans = getActivePlayers(state).filter((p) => !p.isBot);
   if (activeHumans.every((p) => state.resumeConfirmations.includes(p.id))) {
-    state.paused = false;
-    state.resumeConfirmations = [];
-    state.clockStartedAtMs = nowMs;
-    state.turnStartedAtMs = nowMs;
+    unpauseGame(state, nowMs);
     events.push(emitEvent(state, nowMs, "game_resumed", "All players confirmed — game resumed!"));
   }
   return ok(events);
@@ -2399,32 +3024,65 @@ export function handleTimeout(
 
   if (state.paused) return ok(events);
 
+  // Auctions and debts have their own deadlines; the turn timer is not evaluated during them.
   if (state.phase.kind === "auction" && state.phase.deadlineMs !== null && nowMs >= state.phase.deadlineMs) {
-    const bidderId = state.phase.eligibleOrder[state.phase.currentBidderIndex];
-    if (bidderId) {
-      const res = passAuction(state, bidderId, nowMs);
-      return ok([...events, ...res.events]);
+    sanitizeActiveAuction(state, nowMs, rng, events);
+    if (state.phase.kind === "auction") {
+      const bidderId = state.phase.eligibleOrder[state.phase.currentBidderIndex];
+      if (bidderId) {
+        const res = passAuction(state, bidderId, nowMs, rng);
+        events.push(...res.events);
+      } else {
+        finalizeAuction(state, state.phase, nowMs, events, rng);
+      }
     }
+    return settleAndOk(state, nowMs, events);
   }
 
   if (state.phase.kind === "debt" && state.phase.deadlineMs !== null && nowMs >= state.phase.deadlineMs) {
     const debt = state.phase;
     const debtor = getPlayer(state, debt.debtorId);
-    if (!debtor) return ok(events);
+    if (!debtor) {
+      state.phase = { kind: "post_roll" };
+      return settleAndOk(state, nowMs, events);
+    }
     if (debtor.cash >= debt.amountOwed) {
       const res = payDebt(state, debtor.id, nowMs, rng);
-      return ok([...events, ...res.events]);
+      events.push(...res.events);
+      return settleAndOk(state, nowMs, events);
     }
     executeBankruptcy(state, debtor.id, debt.creditorId, `${debt.reason} (debt timer expired)`, nowMs, events);
     if (!isGameOver(state)) {
-      advanceToNextTurn(state, nowMs, events);
+      // Non-current debtors (e.g. collect_from_each targets) leave the current player's resolution running.
+      if (state.phase.kind === "debt") {
+        resumeFailedDebt(state, debt, nowMs, rng, events);
+      }
+      settleIfCurrentBankrupt(state, nowMs, events);
     }
-    return ok(events);
+    return settleAndOk(state, nowMs, events);
   }
 
+  const current = getCurrentPlayer(state);
+  if (current.bankrupt) {
+    return settleAndOk(state, nowMs, events);
+  }
+
+  const turnPhase =
+    state.phase.kind === "pre_roll" ||
+    state.phase.kind === "jail_turn" ||
+    state.phase.kind === "buy_decision" ||
+    state.phase.kind === "casino" ||
+    state.phase.kind === "speed_bus_choice" ||
+    state.phase.kind === "speed_triple_choice" ||
+    state.phase.kind === "post_roll";
+  if (!turnPhase) return settleAndOk(state, nowMs, events);
+
   const turnDeadline = state.turnStartedAtMs + state.rules.turnTimerSeconds * 1000;
-  if (nowMs >= turnDeadline) {
-    const current = getCurrentPlayer(state);
+  const timedOut = state.turnTimeoutCharged || nowMs >= turnDeadline;
+  if (!timedOut) return ok(events);
+
+  if (!state.turnTimeoutCharged) {
+    state.turnTimeoutCharged = true;
     current.consecutiveTimeouts += 1;
     events.push(
       emitEvent(
@@ -2437,37 +3095,55 @@ export function handleTimeout(
     );
 
     if (current.consecutiveTimeouts >= state.rules.maxConsecutiveTimeouts) {
-      executeBankruptcy(state, current.id, null, "3 consecutive missed turns", nowMs, events);
-      if (!isGameOver(state)) {
-        advanceToNextTurn(state, nowMs, events);
-      }
-      return ok(events);
-    }
-
-    // Auto-play default action for current phase
-    switch (state.phase.kind) {
-      case "buy_decision":
-        return ok([...events, ...declineProperty(state, current.id, nowMs).events]);
-      case "casino":
-        return ok([...events, ...skipCasino(state, current.id, nowMs).events]);
-      case "speed_bus_choice":
-        return ok([...events, ...chooseSpeedBusMove(state, current.id, "sum", nowMs, rng).events]);
-      case "speed_triple_choice":
-        return ok([...events, ...chooseSpeedTripleTarget(state, current.id, POSITION_GO, nowMs, rng).events]);
-      case "pre_roll":
-      case "jail_turn": {
-        const missedCount = current.consecutiveTimeouts;
-        const rolled = rollDice(state, current.id, nowMs, rng);
-        events.push(...rolled.events);
-        current.consecutiveTimeouts = missedCount;
-        return ok(events);
-      }
-      case "post_roll":
-        return ok([...events, ...endTurn(state, current.id, nowMs).events]);
-      default:
-        break;
+      // Defensive: open debt is not reachable from turn-active phases.
+      const creditorId = state.phase.kind === "debt" ? state.phase.creditorId : null;
+      executeBankruptcy(
+        state,
+        current.id,
+        creditorId,
+        `${state.rules.maxConsecutiveTimeouts} consecutive missed turns`,
+        nowMs,
+        events,
+      );
+      return settleAndOk(state, nowMs, events);
     }
   }
 
-  return ok(events);
+  // Auto-play the default action for the current phase (also on later ticks after a timeout).
+  switch (state.phase.kind) {
+    case "buy_decision": {
+      const res = declineProperty(state, current.id, nowMs, rng);
+      events.push(...res.events);
+      break;
+    }
+    case "casino": {
+      const res = skipCasino(state, current.id, nowMs);
+      events.push(...res.events);
+      break;
+    }
+    case "speed_bus_choice": {
+      const res = chooseSpeedBusMove(state, current.id, "sum", nowMs, rng);
+      events.push(...res.events);
+      break;
+    }
+    case "speed_triple_choice": {
+      const res = chooseSpeedTripleTarget(state, current.id, POSITION_GO, nowMs, rng);
+      events.push(...res.events);
+      break;
+    }
+    case "pre_roll":
+    case "jail_turn": {
+      const missedCount = current.consecutiveTimeouts;
+      const rolled = rollDice(state, current.id, nowMs, rng);
+      events.push(...rolled.events);
+      if (!current.bankrupt) current.consecutiveTimeouts = missedCount;
+      break;
+    }
+    case "post_roll": {
+      const res = endTurn(state, current.id, nowMs);
+      events.push(...res.events);
+      break;
+    }
+  }
+  return settleAndOk(state, nowMs, events);
 }

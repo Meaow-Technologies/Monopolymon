@@ -25,6 +25,7 @@ import {
   sellBuilding,
   skipCasino,
   surrender,
+  tradePhaseError,
   unmortgageProperty,
   useJailFreeCard,
 } from "./actions.js";
@@ -157,9 +158,10 @@ function handleBotDebt(
   player: PlayerState,
   amountOwed: number,
   nowMs: number,
+  rng: Rng,
 ): ActionResult {
   if (player.cash >= amountOwed) {
-    return payDebt(state, player.id, nowMs);
+    return payDebt(state, player.id, nowMs, rng);
   }
 
   // 1. Mortgage bare unmortgaged properties without buildings first (cheaper liquidity)
@@ -186,7 +188,7 @@ function handleBotDebt(
     if (res.ok) return res;
   }
 
-  return surrender(state, player.id, nowMs);
+  return surrender(state, player.id, nowMs, rng);
 }
 
 /**
@@ -204,6 +206,9 @@ export function runBotStep(
   const botTrade = state.pendingTrades.find((t) => getPlayer(state, t.toPlayerId)?.isBot);
   if (botTrade) {
     const bot = getPlayer(state, botTrade.toPlayerId)!;
+    if (tradePhaseError(state, botTrade.fromPlayerId) !== null) {
+      return declineTrade(state, bot.id, botTrade.id, nowMs);
+    }
     const difficulty = bot.botDifficulty ?? "normal";
     // Accept trades that complete bot's monopoly or don't hand opponent a monopoly for cheap
     const completesBot = botTrade.offer.properties.some((p) => completesGroup(state, bot.id, p));
@@ -211,7 +216,12 @@ export function runBotStep(
       completesGroup(state, botTrade.fromPlayerId, p),
     );
     if (completesBot || (!givesOppMonopoly && (difficulty === "easy" || botTrade.offer.cash >= botTrade.request.cash))) {
-      return acceptTrade(state, bot.id, botTrade.id, nowMs);
+      const accepted = acceptTrade(state, bot.id, botTrade.id, nowMs);
+      if (accepted.ok) return accepted;
+      // The offer may have expired while re-validating; make sure the bot still makes progress.
+      const declined = declineTrade(state, bot.id, botTrade.id, nowMs);
+      if (declined.ok) return declined;
+      return { ok: true, events: accepted.events };
     }
     return declineTrade(state, bot.id, botTrade.id, nowMs);
   }
@@ -236,7 +246,7 @@ export function runBotStep(
       const ceiling = Math.min(Math.floor(maxWilling), Math.floor(available));
 
       if (!state.phase.hasBid && state.phase.openingBid <= ceiling) {
-        return placeAuctionBid(state, bidder.id, { amount: state.phase.openingBid }, nowMs);
+        return placeAuctionBid(state, bidder.id, { amount: state.phase.openingBid }, nowMs, rng);
       }
 
       // Pick the smallest increment (+$2, +$10, +$50, +$100) that keeps pace cleanly
@@ -248,15 +258,15 @@ export function runBotStep(
             : Math.min(...state.phase.increments);
 
       if (state.phase.currentBid + inc <= ceiling) {
-        return placeAuctionBid(state, bidder.id, { increment: inc }, nowMs);
+        return placeAuctionBid(state, bidder.id, { increment: inc }, nowMs, rng);
       }
-      return passAuction(state, bidder.id, nowMs);
+      return passAuction(state, bidder.id, nowMs, rng);
     }
 
     case "debt": {
       const debtor = getPlayer(state, state.phase.debtorId);
       if (!debtor || !debtor.isBot) return null;
-      return handleBotDebt(state, debtor, state.phase.amountOwed, nowMs);
+      return handleBotDebt(state, debtor, state.phase.amountOwed, nowMs, rng);
     }
 
     case "buy_decision": {
@@ -274,9 +284,9 @@ export function runBotStep(
           (difficulty === "hard" && blocksOpponentGroup(state, player.id, state.phase.position)) ||
           cashAfter >= getCashReserve(state, difficulty) * 0.5)
       ) {
-        return buyProperty(state, player.id, nowMs);
+        return buyProperty(state, player.id, nowMs, rng);
       }
-      return declineProperty(state, player.id, nowMs);
+      return declineProperty(state, player.id, nowMs, rng);
     }
 
     case "casino": {
