@@ -1,147 +1,192 @@
-# Monopolymon
+<div align="center">
 
-An open-source TypeScript Discord bot reimplementing the real-company Monopoly game from [monopoly-game.io/en](https://monopoly-game.io/en) — complete with 28 global brands across 10 industry sectors, a shuffled 20+1 Chance deck, Casino corner mini-game, dynamic anti-stalling economy, Speed Die, AI bots, and custom round-robin auctions.
+<img src="assets/branding/bot-pfp.png" alt="Monopolymon Bot Avatar" width="140" />
 
-> **Status:** Phases 1, 2 & 3 complete — core TypeScript game engine, Modern & Vintage visual asset packs / live PNG board renderer, and the `discord.js` v14 Discord bot adapter are ready! Fill in `.env` with your bot token to play.
+# 🎲 Monopolymon
 
-## Board Themes (Modern & Vintage)
+**Real-company Monopoly for Discord — fast, clean, and open source.**
 
-Server moderators can toggle which visual theme their server uses (backed by `GuildThemeStore`):
+Reimplementing [monopoly-game.io/en](https://monopoly-game.io/en) with 28 global brands, live `1600×1600` PNG board rendering, bespoke company emblems, a Casino corner, dynamic anti-stalling economy, AI bots, and custom 10%-open round-robin auctions.
 
-| Modern (`monopoly-game.io`-inspired) | Vintage (Classic Parchment) |
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?logo=discord&logoColor=white)](https://discord.js.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Tests](https://img.shields.io/badge/Vitest-40%20passing-6E9F18?logo=vitest&logoColor=white)](https://vitest.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B.svg)](LICENSE)
+
+[Showcase](#-visual-showcase) · [Features](#-features) · [Modes](#-game-modes) · [Commands](#-slash-commands) · [Quick Start](#-quick-start) · [Architecture](#-architecture) · [AI Agents](#-for-ai-agents)
+
+</div>
+
+---
+
+> **🤖 Working on this repo with an AI coding agent?** Point it to [`AGENTS.md`](AGENTS.md) first for architecture boundaries, Discord UI conventions, engine helpers, security rules, and verification commands.
+
+## ✨ Visual Showcase
+
+Server moderators can switch between **Modern** (dark-slate, inspired by `monopoly-game.io`) and **Vintage** (classic parchment & serif) live with `/theme` — powered by `GuildThemeStore`.
+
+### Live Boards (`1600×1600` PNG)
+
+| Modern Edition | Vintage Edition |
 | :---: | :---: |
-| ![Modern Board Preview](assets/previews/modern-showcase.png) | ![Vintage Board Preview](assets/previews/vintage-showcase.png) |
+| <img src="assets/previews/modern-showcase.png" alt="Modern Board Showcase" width="420" /> | <img src="assets/previews/vintage-showcase.png" alt="Vintage Board Showcase" width="420" /> |
 
-## Features
+### High-Contrast Spotlight Landings & Full Deed Cards
 
-- **40-space board & 28 real companies** at 10× money scale (`$600` Lidl → `$4,000` Microsoft) across 10 groups: Supermarkets, Apparel & Cosmetics, Cafes & Restaurants, Social Networks, Airlines, Marketplaces, Automotive, Technology, Finance, and Industry.
-- **Faithful `monopoly-game.io` mechanics:**
-  - Auto-collected rent, `+$1,000` bonus for landing exactly on GO (`$3,000` total)
-  - Jailed owners collect **no rent**
-  - Mortgaging any company in a group disables double rent (and reduces Finance/Industry count)
-  - Industry rent uses `100×` / `250×` dice total
-  - No house/hotel inventory cap; level 5 = **Corporation**
-  - **7-round mortgage expiry** triggering a forced auction
-  - **Balanced trading** (`≤ 50%` difference / `≤ 2×` ratio, locked if group has buildings, max 3 trades/turn)
-  - **20-card Chance deck** (+ Showdown's 21st `Field Destruction` card) with real shuffle/discard & non-tradable `Get Out of Jail Free`
-  - **Casino corner (#20)**: pick 1–3 numbers (`1–6`), `$1,000` bet, `6×`/`3×`/`2×` payout + independent `1-in-20` progressive jackpot (`+$500` bank-funded per bet)
-  - **Dynamic economy**: GO salary cutoff + escalating rent tax (`50%` → `99%`)
-- **Custom Monopolymon Auctions:**
-  - Opens at **10% of listed price** (90% below face value — e.g., `$600` Lidl opens at `$60`, `$4,000` Microsoft opens at `$400`)
-  - Round-robin turn order (one player at a time)
-  - Quick increment options: **`+$2`**, **`+$10`**, **`+$50`**, **`+$100`** (plus configurable custom bid support)
-  - Decliner excluded by default (configurable in `RulesConfig`)
-- **All 5 Game Modes:** `Classic`, `Speed` (with Speed Die from round 8), `Showdown` (3-player pre-dealt board), `2v2` (alternating seats, teammate inheritance, unrestricted teammate trades), and `Custom` (all 12 table toggles).
-- **AI Bots** (`easy`, `normal`, `hard`) for filling empty seats and headless simulation testing.
-- **No meta bloat:** Intentionally excludes skins, cases, crafting, upgrader wheels, and ranked/XP systems.
+Every roll posts a dedicated spotlight image zooming straight onto the landed space with a glowing highlight, arrow, and oversized readable card designed for Discord's embed scaling.
 
-## Project Structure
+| Company Spotlight (Modern) | Space Spotlight (Vintage) | Full Deed Card (Modern) | Full Deed Card (Vintage) |
+| :---: | :---: | :---: | :---: |
+| <img src="assets/previews/spotlight-modern-visa.png" alt="Visa Spotlight Card" width="210" /> | <img src="assets/previews/spotlight-vintage-jail.png" alt="Jail Spotlight Card" width="210" /> | <img src="assets/previews/deed-modern-tiktok.png" alt="TikTok Deed Card" width="210" /> | <img src="assets/previews/deed-vintage-microsoft.png" alt="Microsoft Deed Card" width="210" /> |
+
+---
+
+## 🔥 Features
+
+| Category | What's inside |
+| :--- | :--- |
+| **🏢 Real-Company Board** | 40 spaces, **28 global companies** at 10× money scale (`$600` Lidl → `$4,000` Microsoft) across 10 sectors: Supermarkets, Apparel & Cosmetics, Cafes & Restaurants, Social Networks, Airlines, Marketplaces, Automotive, Technology, Finance, and Industry — each with a bespoke drawn emblem. |
+| **⚖️ Faithful Core Rules** | Auto-collected rent, `+$1,000` exact-GO landing bonus (`$3,000`), jailed owners collect `$0`, mortgaged lots break full-set double rent, Industry rent `100×` / `250×` dice, unlimited branches & level-5 **Corporations**, **7-round mortgage expiry** → forced auction, balanced trades (`≤ 50%` gap, max 3/turn). |
+| **🔨 Custom Auctions** | Opens at **10% of listed price** (90% off — e.g. `$600` Lidl → `$60`, `$4,000` Microsoft → `$400`). Strict round-robin turns with **`+$2`**, **`+$10`**, **`+$50`**, **`+$100`** increment buttons + Custom Bid modal. Decliner excluded by default. |
+| **❓ Chance & 🎰 Casino** | Shuffled **20-card Chance deck** (+ Showdown's 21st *Field Destruction* card) with real discard/reshuffle and non-tradable *Get Out of Jail Free*. Casino corner (`#20`): pick 1–3 numbers (`1–6`), bet `$1,000` for `6×` / `3×` / `2×` + independent `1-in-20` progressive jackpot (`+$500`/bet). |
+| **⏱ Dynamic Economy & UX** | GO salary cutoff + escalating rent tax (`50%` → `99%`). Clean 2-embed board messages, live **4s countdown timers** (content-only edits, zero flicker), `<@user>` mentions in player lists, button-based **Build / Mortgage / Unmortgage** menus, set-completion tips, and **history-preserving messages** (rolls, buys & events are never overwritten). |
+| **🤖 AI Bots** | `easy`, `normal`, and `hard` AI players to fill empty seats or run 100-game headless simulations. |
+| **🧹 Zero Meta Bloat** | Pure board-game focus — intentionally excludes skins, cases, crafting, upgrader wheels, XP, and leaderboards. |
+
+---
+
+## 🎮 Game Modes
+
+| Mode | Players | Starting Cash | Turn Timer | Highlights |
+| :--- | :---: | :---: | :---: | :--- |
+| **Classic** | 2–5 | `$15,000` | `75s` | Even building, salary stops at min 46, rent tax starts at min 61 |
+| **Speed** | 2–5 | `$17,500` | `45s` | Uneven building, **Speed Die** from round 8 (`1/2/3`, `BUS`, `M1`, `Triples`) |
+| **Showdown** | 3 | `$25,000` | `45s` | Pre-dealt board, 75% sell-back, instant auction on own mortgage, +*Field Destruction* |
+| **2v2 Teams** | 4 | `$15,000` | `75s` | Alternating seats, no teammate rent, unrestricted teammate trades, bank-debt inheritance |
+| **Custom** | 2–5 | Configurable | Configurable | Interactive modal with 12 live table rule toggles |
+
+See [docs/RULES.md](docs/RULES.md) for the complete rules specification.
+
+---
+
+## ⌨️ Slash Commands
+
+All commands are flat, clean top-level commands (no `/monopoly` prefix):
+
+| Command | Description |
+| :--- | :--- |
+| `/create [mode] [thread]` | Open a lobby in the current channel (`thread:true` to use a thread) |
+| `/join` | Join the active lobby *(re-posts the lobby cleanly at the bottom)* |
+| `/leave` | Leave the active lobby *(re-posts the lobby cleanly at the bottom)* |
+| `/status` | Open a private live view with **Trade**, **Properties**, **Mortgage**, and **Build / Mortgage** buttons |
+| `/trade` | Open the private **Trade Builder** |
+| `/properties [player] [all]` | Inspect your own companies, peek at any player's, or browse all 28 with ownership tags & PNG deed cards |
+| `/mortgage` | Open the button-based **Mortgage / Unmortgage** manager |
+| `/theme <modern\|vintage>` | Switch the server's board theme live *(Manage Server / Administrator only)* |
+| `/company <name>` | Inspect any company deed, rent table & real-world profile (with autocomplete) |
+| `/calc <name>` | Quick rent calculator across all building / group levels |
+| `/rules [topic]` | Reference cards for every mechanic & custom auction rule |
+| `/stop` | Stop the active lobby or game in the current channel *(host or moderator)* |
+| `/help` | Overview of all commands & gameplay |
+| `/dev test [...]` | Launch an instant AI sandbox match *(hidden from non-admins; `DISCORD_DEV_ID` only)* |
+| `/dev shutdown` | Gracefully shut down the bot *(hidden from non-admins; `DISCORD_DEV_ID` only)* |
+
+---
+
+## 🚀 Quick Start
+
+Requires **Node.js ≥ 20**.
+
+### 1. Install & Verify
+
+```bash
+npm install
+npm run typecheck && npm run build && npm test
+```
+
+### 2. Configure `.env`
+
+Create an app in the [Discord Developer Portal](https://discord.com/developers/applications), copy your **Bot Token** and **Application (Client) ID**, and copy `.env.example` to `.env` (gitignored):
+
+| Variable | Required | Description |
+| :--- | :---: | :--- |
+| `DISCORD_TOKEN` | ✅ | Bot token from the Bot tab (not the OAuth2 Client Secret) |
+| `DISCORD_CLIENT_ID` | ✅ | Application / Client ID |
+| `DISCORD_DEV_GUILD_ID` | Optional | Guild ID for instant slash-command sync during development |
+| `DISCORD_DEV_ID` | Optional | Discord user ID allowed to run `/dev test` and `/dev shutdown` |
+| `DEFAULT_BOARD_THEME` | Optional | `modern` *(default)* or `vintage` |
+| `LOG_LEVEL` | Optional | `info` *(default)* |
+
+### 3. Invite, Deploy & Run
+
+Invite the bot with scopes `bot` and `applications.commands` and permissions: **Send Messages**, **Embed Links**, **Attach Files**, **Create Public Threads**, **Send Messages in Threads**, and **Read Message History**.
+
+```bash
+npm run deploy:commands
+npm start
+```
+
+### Available Scripts
+
+```bash
+npm run typecheck         # Strict tsc --noEmit check
+npm run build             # Compile TypeScript to dist/
+npm test                  # Run Vitest suite (40 tests)
+npm run simulate          # Run 100 headless AI-vs-AI games across all core modes
+npm run generate:assets   # Regenerate Modern & Vintage PNG packs + previews
+npm run generate:pfp      # Regenerate assets/branding/bot-pfp.png
+npm run deploy:commands   # Deploy slash commands via Discord REST API
+npm start                 # Run dist/index.js
+```
+
+---
+
+## 🏗 Architecture
+
+```mermaid
+flowchart LR
+    Engine["src/engine (Pure TS)"] --> Render["src/render (@napi-rs/canvas 1600×1600)"]
+    Engine --> Discord["src/discord (discord.js v14)"]
+    Render --> Discord
+    Discord --> Entry["src/index.ts"]
+```
 
 ```text
 Monopolymon/
 ├── src/
-│   ├── index.ts             # Bot entrypoint
-│   ├── engine/              # Pure, zero-dependency, Discord-agnostic TypeScript engine
-│   │   ├── types.ts         # Complete state, rules, card, and event types
-│   │   ├── rng.ts           # Injectable PRNG for deterministic tests & simulations
-│   │   ├── board.ts         # 40 spaces, 28 companies, 10 groups, rent math
-│   │   ├── modes.ts         # Classic, Speed, Showdown, 2v2, Custom presets & validation
-│   │   ├── chance.ts        # 20+1 Chance cards, real draw/discard cycle
-│   │   ├── economy.ts       # Salary stop, rent tax, liquidation, trade balance math
-│   │   ├── events.ts        # Rolling structured event emitter
-│   │   ├── helpers.ts       # Cloning, seat arrangement, payments, bankruptcy
-│   │   ├── actions.ts       # Every game action, timers, pause vote, Speed Die
-│   │   ├── ai.ts            # Easy / Normal / Hard bot decision runner
-│   │   └── index.ts         # Public barrel export
-│   ├── render/              # Dual-theme PNG board renderer & guild theme store
-│   │   ├── fonts.ts         # Portable system font registration
-│   │   ├── themes.ts        # Modern & Vintage palettes + GuildThemeStore
-│   │   ├── geometry.ts      # 1400x1400 board tile rects & token anchors
-│   │   ├── drawHelpers.ts   # Sector emblems, dice, tokens, buildings, Chance card
-│   │   ├── boardRenderer.ts # Live GameState & template PNG rendering
-│   │   └── index.ts
-│   └── discord/             # discord.js v14 slash commands, UI views, session manager
-│       ├── config.ts        # Zero-dependency .env loader & validation
-│       ├── commands.ts      # /monopoly slash command tree & permission helpers
-│       ├── registerCommands.ts # Slash command deployment CLI
-│       ├── types.ts         # Lobby, draft, and active game session types
-│       ├── views.ts         # Embeds, buttons, select menus, modals
-│       ├── sessionManager.ts# Concurrency-locked game coordinator & bot/timer loop
-│       └── index.ts
-├── assets/                  # Pre-generated Modern & Vintage PNG asset packs + previews
-├── tests/                   # Vitest unit & regression test suite
-├── scripts/
-│   └── simulate.ts          # Headless AI-vs-AI simulation verifier (100 games)
-├── docs/
-│   └── RULES.md             # Full rules specification & divergences
-└── .github/workflows/ci.yml # CI pipeline (typecheck, build, test, simulate)
+│   ├── index.ts                 # Bot entrypoint & graceful shutdown
+│   ├── engine/                  # Pure, zero-dependency, Discord-agnostic engine
+│   │   ├── board.ts             # 40 spaces, 28 companies, 10 groups, rent math
+│   │   ├── modes.ts             # Classic, Speed, Showdown, 2v2, Custom presets
+│   │   ├── chance.ts            # 20+1 Chance deck with draw/discard cycle
+│   │   ├── economy.ts           # Salary cutoff, rent tax, liquidation, trade balance
+│   │   ├── helpers.ts           # Eligibility helpers, bankruptcy, team seating
+│   │   ├── actions.ts           # Turn actions, timers, Speed Die, auctions, trades
+│   │   ├── ai.ts                # Easy / Normal / Hard bot runner
+│   │   └── types.ts / rng.ts / events.ts / index.ts
+│   ├── render/                  # Dual-theme PNG renderer & guild theme store
+│   │   ├── boardRenderer.ts     # Full boards & spotlight tile overlays
+│   │   ├── deedRenderer.ts      # 560×700 deed cards & high-contrast spotlight cards
+│   │   ├── spaceRenderer.ts     # All 40 space cards & dice roll renderer
+│   │   ├── companySymbols.ts    # Bespoke geometric emblems for all 28 companies
+│   │   ├── geometry.ts          # 1600×1600 tile geometry & token anchors
+│   │   ├── themes.ts            # Modern & Vintage palettes + GuildThemeStore
+│   │   └── fonts.ts / drawHelpers.ts / index.ts
+│   └── discord/                 # discord.js v14 adapter
+│       ├── commands.ts          # Slash command definitions & permission guards
+│       ├── views.ts             # Embeds, buttons, select menus, modals, live timers
+│       ├── sessionManager.ts    # Game coordinator, bot loop, history-preserving routing
+│       └── config.ts / registerCommands.ts / types.ts / index.ts
+├── assets/                      # Pre-generated Modern/Vintage packs, PFP & previews
+├── scripts/                     # simulate.ts, generate-assets.ts, generate-pfp.ts
+├── tests/                       # Vitest unit & regression suite
+├── docs/RULES.md                # Full rules specification
+├── AGENTS.md                    # Instructions for AI coding agents
+└── .github/workflows/ci.yml     # CI (typecheck, build, test, simulate)
 ```
 
-## Quick Start
-
-Requires **Node.js ≥ 20**.
-
-```bash
-# Install dependencies
-npm install
-
-# Typecheck
-npm run typecheck
-
-# Compile to dist/
-npm run build
-
-# Run unit tests
-npm test
-
-# Run 100 headless AI-vs-AI games across Classic, Speed, Showdown & 2v2
-npm run simulate
-
-# Regenerate all Modern & Vintage PNG assets + showcase previews
-npm run generate:assets
-
-# Deploy Discord slash commands (set DISCORD_TOKEN, DISCORD_CLIENT_ID in .env first)
-npm run deploy:commands
-
-# Run the Discord bot
-npm start
-```
-
-## Running the Discord Bot
-
-1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy the **Bot Token** and **Application (Client) ID**.
-2. Copy `.env.example` to `.env` (already gitignored) and fill in:
-   ```env
-   DISCORD_TOKEN=your_bot_token
-   DISCORD_CLIENT_ID=your_client_id
-   DISCORD_DEV_GUILD_ID=optional_test_server_id_for_instant_slash_sync
-   DEFAULT_BOARD_THEME=modern
-   ```
-3. Invite the bot with scopes `bot` and `applications.commands` and permissions: **Send Messages**, **Embed Links**, **Attach Files**, **Create Public Threads**, **Send Messages in Threads**, and **Read Message History**.
-4. Register slash commands and start the bot:
-   ```bash
-   npm run deploy:commands
-   npm start
-   ```
-
-### Slash Commands
-
-- `/create [mode] [thread]` — Open a lobby directly in the channel (`thread:true` to isolate in a thread) for `classic`, `speed`, `showdown`, `team2v2`, or `custom`.
-- `/join` — Join the active lobby in this channel/thread *(deletes the old lobby message and posts a fresh one at the bottom)*.
-- `/leave` — Leave the active lobby in this channel/thread *(deletes the old lobby message and posts a fresh one at the bottom)*.
-- `/status` — View the live board **privately (ephemeral)** with only the private menu buttons (`Trade`, `Properties`, `Mortgage`, `Build / Sell`).
-- `/trade` — Open the private **Trade Builder** for the active game.
-- `/properties [player] [all]` — View your own properties (default), peek at any player's list, or pass `all:true` to list all 28 companies with `(unowned)` / `(owned by <player>)` dropdown labels and separate PNG deed card messages.
-- `/mortgage` — Open the private **Mortgage / Unmortgage** dropdown menu.
-- `/theme <modern|vintage>` — Switch the server's board theme (**Manage Server** / **Administrator** only; updates active games live).
-- `/company <name>` — Inspect any company deed, rent table, and real-world profile (with autocomplete).
-- `/calc <name>` — Quick rent calculator across all levels.
-- `/rules [topic]` — Reference embeds for all game rules.
-- `/stop` — Stop the active lobby or game in the current channel/thread (host or moderator).
-- `/help` — Command overview.
-- `/dev test [include_me] [bots] [mode] [difficulty] [thread]` — **Developer-only** (`DISCORD_DEV_ID`) instant sandbox match with AI bots (optionally including yourself in seat 1).
-
-## Using the Engine
+### Using the Engine Standalone
 
 ```ts
 import {
@@ -169,20 +214,32 @@ rollDice(state, "u1", Date.now(), rng);
 
 if (state.phase.kind === "buy_decision") {
   declineProperty(state, "u1");
-  // Auction opens at 10% of listed price; Bob & Carol bid one by one (+$2, +$10, +$50, +$100)
+  // Opens at 10% of listed price; Bob & Carol bid round-robin (+$2, +$10, +$50, +$100)
   placeAuctionBid(state, "u2", { increment: 10 });
   placeAuctionBid(state, "u3", { increment: 50 });
   passAuction(state, "u2");
 }
 ```
 
-See [docs/RULES.md](docs/RULES.md) for the complete rules reference.
+---
 
-## Roadmap
+## 🤖 For AI Agents
+
+AI assistants and automated coding agents working on Monopolymon **must read [`AGENTS.md`](AGENTS.md)** before making changes. It documents:
+
+- Layer boundaries (`src/engine` stays pure and Discord-agnostic)
+- Intentional divergences (10%-open round-robin auctions, no meta features)
+- Discord message-history, `<@id>` mention, lock-bypass, and component-limit rules
+- Rendering readability constraints & NixOS font registration
+- Security rules (`.env`, `data/`, `examples/`) and verification commands
+
+---
+
+## 🗺 Roadmap
 
 - [x] **Phase 1:** Pure TypeScript game engine, tests, 100-game simulation verifier, open-source repo setup
-- [x] **Phase 2:** Modern & Vintage visual asset packs (`assets/modern/`, `assets/vintage/`), live PNG board renderer, and per-guild moderator theme store
-- [x] **Phase 3:** Discord bot adapter (`discord.js` v14 slash commands, `/monopoly theme modern|vintage`, interactive buttons/selects/modals, timers)
+- [x] **Phase 2:** Modern & Vintage visual asset packs, `1600×1600` live renderer, bespoke company emblems, spotlight & deed cards, bot PFP
+- [x] **Phase 3:** `discord.js` v14 bot adapter, 14 flat slash commands + `/dev`, live countdown timers, button-based Build/Mortgage/Unmortgage flows
 
 ## Contributing
 

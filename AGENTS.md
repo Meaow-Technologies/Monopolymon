@@ -1,0 +1,88 @@
+# AGENTS.md
+
+Guide for AI coding agents assisting or making changes in **Monopolymon**.
+
+## Project Snapshot
+
+Monopolymon is an open-source TypeScript Discord bot (`discord.js` v14 + `@napi-rs/canvas`, ESM, Node ≥ 20) reimplementing [monopoly-game.io/en](https://monopoly-game.io/en) with 28 real global companies across 10 industry sectors, a 40-space board, 20+1 Chance cards, a Casino corner mini-game, dynamic anti-stalling economy, Speed Die, AI bots, and dual rendered board themes (`modern` & `vintage`).
+
+- **No meta features:** Do **not** add skins, cases, crafting, upgrader wheels, XP, ranks, or leaderboards.
+- **Custom auction rule (intentional divergence):** Auctions open at **10% of listed price** (90% off), proceed round-robin one bidder at a time with **`+$2`**, **`+$10`**, **`+$50`**, and **`+$100`** increment buttons (plus Custom Bid modal), and exclude the decliner by default (`auctionExcludeDecliner: true`).
+- **Keep `docs/RULES.md` aligned** if you change any core game rule.
+
+## Architecture & Module Boundaries
+
+```text
+src/engine/   Pure, zero-dependency, Discord-agnostic game engine
+src/render/   @napi-rs/canvas PNG renderer (1600×1600 boards, deeds, spaces) + GuildThemeStore
+src/discord/  discord.js v14 slash commands, views, session manager, .env loader
+src/index.ts  Bot entrypoint & graceful shutdown wiring
+scripts/      Headless simulation, asset pack generator, bot PFP generator
+tests/        Vitest unit & regression tests
+```
+
+Strict layer rules:
+- `src/engine/` must **never** import `discord.js`, `@napi-rs/canvas`, or Node filesystem APIs. It must stay deterministic when passed a seeded PRNG (`createSeededRng`).
+- Reuse engine eligibility helpers instead of reimplementing rules in UI code:
+  - `getUpgradableProperties(state, playerId)`
+  - `getMortgageableProperties(state, playerId)`
+  - `getUnmortgageableProperties(state, playerId)`
+  - `getSetCompletionTips(state, playerId)`
+  - `getUnmortgageCost(company)` (exported from `src/engine/board.ts`)
+- Relative TypeScript imports **must** use `.js` extensions (ESM `"type": "module"`).
+
+## Key Engineering Conventions
+
+### Discord UX & Message Lifecycle
+- **Preserve game history:** Never overwrite Roll, Landed Space, Buy, Casino, Jail, Debt, Trade, or Bankruptcy messages. Call `disableMessageButtons(...)` on the previous message and send a fresh one (`buildRollLandingMessage`, `buildActionNoticeMessage`, `buildGameView`, or `buildAuctionMessage`).
+- **Exceptions that edit in place:**
+  - Live auction bids edit `session.auctionMessageId`.
+  - The 4-second countdown timer (`TIMER_EDIT_INTERVAL_MS = 4000`) edits **only** `{ content, allowedMentions: { parse: [] } }` so PNGs never flicker and users are never re-pinged.
+- **Lobby repost rule:** Every join/leave (via `/join`, `/leave`, or lobby buttons) deletes the previous lobby message and posts a fresh one at the bottom.
+- **Player mentions:** Use `formatPlayerMention(player)` in `src/discord/views.ts` (`<@id>` for humans, `**name**` for bots) in player lists, auction queues, and standings. Always pass controlled `allowedMentions` so only the active turn's player/bidder actually gets pinged (`{ users: [] }` for lobbies and `/status`). Use plain `player.name` in embed titles, footers, and select menu options (Discord does not render `<@id>` there).
+- **Never use `fetchReply`:** It is deprecated in `discord.js` v14. Always pass `withResponse: true` and read `response.resource?.message?.id`.
+- **Slash command prefixes:** Commands are flat top-level commands (`/create`, `/join`, `/leave`, `/status`, `/trade`, `/properties`, `/mortgage`, `/theme`, `/company`, `/calc`, `/rules`, `/stop`, `/help`, `/dev test`, `/dev shutdown`) — do **not** re-introduce a `/monopoly` prefix.
+- **Developer-only commands:** `/dev` has `.setDefaultMemberPermissions(0n)` (hides it from non-admins in servers) and enforces `isDeveloperUser(interaction.user.id, this.devUserId)` against `DISCORD_DEV_ID`.
+
+### Concurrency & Component Limits
+- **Do not block read-only ephemeral menus on `session.busy`:** `tick()` runs every 1s (4s timer edits + 1.2s bot steps + PNG renders). Read-only menus (`game:props`, `game:props_all`, `game:manage`, `game:mortmenu`, `game:trade`, `upg:open`, `mgr:menu`, `mgr:back`, `auc:custom`, `tb:cash`, and `prop:owner` / `prop:select`) must bypass `withSessionLock` so they always respond immediately.
+- For **mutating** interactions that collide with `session.busy`, `withSessionLock` returns `false` — always reply ephemerally (`"⏳ Updating the board..."`) instead of silently dropping the interaction.
+- Respect Discord component limits strictly:
+  - ≤ 5 `ActionRow`s per message
+  - ≤ 5 buttons per row (for `buildPortfolioActionButtonsView`, cap property buttons at 20 + 1 `← Back` row)
+  - ≤ 25 options per `StringSelectMenuBuilder` (split 28 companies across 2 dropdowns)
+  - Button labels ≤ 80 chars, select option labels ≤ 100 chars, descriptions ≤ 100 chars
+
+### Rendering (`src/render/`)
+- Board canvas is `1600×1600` (`src/render/geometry.ts`). Desktop Discord downscales embeds to ~420px wide, so spotlight cards must use high-contrast surfaces, bold readable typography, minimal text, and fill the center court (`CENTER_SIZE - 40`).
+- **Font loading on Linux/NixOS:** Never rely on multi-family CSS font fallback strings in `@napi-rs/canvas` (they can silently render blank text on NixOS). Always register fonts via `src/render/fonts.ts` (`fc-match` + `GlobalFonts.registerFromPath`).
+- All 28 companies have bespoke geometric emblems in `src/render/companySymbols.ts` and all 40 spaces have card renderers in `src/render/spaceRenderer.ts`.
+- Pre-generated PNGs live under `assets/modern/`, `assets/vintage/`, `assets/branding/`, and `assets/previews/`.
+
+## Security & Git Hygiene
+
+- **Never read, print, log, or commit `.env`, `data/`, or `examples/`.** `.env` holds live bot credentials and `DISCORD_DEV_ID`.
+- Keep commits small, focused, and conventional (e.g., `feat(discord): ...`, `fix(engine): ...`, `docs: ...`). Verify `git status` is clean after committing.
+- When `src/discord/commands.ts` changes, remind the user to run `npm run deploy:commands && npm start`. Otherwise remind them to restart with `npm start`.
+
+## Commands
+
+| Command | Purpose |
+| :--- | :--- |
+| `npm run typecheck` | Strict TypeScript check (`tsc --noEmit`) |
+| `npm run build` | Compile to `dist/` (`tsc -p tsconfig.build.json`) |
+| `npm test` | Run Vitest suite (`tests/*.test.ts`) |
+| `npm run simulate` | Run 100 headless AI-vs-AI games across all 4 core modes |
+| `npm run generate:assets` | Regenerate Modern & Vintage asset packs + preview PNGs |
+| `npm run generate:pfp` | Regenerate `assets/branding/bot-pfp.png` |
+| `npm run deploy:commands` | Register slash commands with Discord (uses `DISCORD_DEV_GUILD_ID` if set) |
+| `npm start` | Run the compiled bot (`node dist/index.js`) |
+
+## Verification Checklist
+
+Before finishing any code change:
+1. Run `npm run typecheck && npm run build && npm test`.
+2. If you touched `src/engine/`, also run `npm run simulate`.
+3. If you touched `src/render/`, verify rendered PNGs (or run `npm run generate:assets` if static assets changed) and check `tests/render.test.ts`.
+4. Add or update targeted tests in `tests/` for new behavior or bug fixes.
+5. Commit your edits cleanly on `main` (never staging `.env`, `data/`, or `examples/`).
