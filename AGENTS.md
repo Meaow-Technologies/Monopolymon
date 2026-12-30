@@ -17,7 +17,7 @@ src/engine/   Pure, zero-dependency, Discord-agnostic game engine
 src/render/   @napi-rs/canvas PNG renderer (1600×1600 boards, deeds, spaces) + GuildThemeStore
 src/discord/  discord.js v14 slash commands, views, session manager, .env loader
 src/index.ts  Bot entrypoint & graceful shutdown wiring
-scripts/      Headless simulation, asset pack generator, bot PFP generator
+scripts/      Headless simulation & asset pack generator (compiled via tsconfig.scripts.json)
 tests/        Vitest unit & regression tests
 ```
 
@@ -38,8 +38,8 @@ Strict layer rules:
 - **Exceptions that edit in place:**
   - Live auction bids edit `session.auctionMessageId`.
   - The 4-second countdown timer (`TIMER_EDIT_INTERVAL_MS = 4000`) edits **only** `{ content, allowedMentions: { parse: [] } }` so PNGs never flicker and users are never re-pinged.
-- **Lobby repost rule:** Every join/leave (via `/join`, `/leave`, or lobby buttons) deletes the previous lobby message and posts a fresh one at the bottom.
-- **Player mentions:** Use `formatPlayerMention(player)` in `src/discord/views.ts` (`<@id>` for humans, `**name**` for bots) in player lists, auction queues, and standings. Always pass controlled `allowedMentions` so only the active turn's player/bidder actually gets pinged (`{ users: [] }` for lobbies and `/status`). Use plain `player.name` in embed titles, footers, and select menu options (Discord does not render `<@id>` there).
+- **Lobby repost rule:** Every join/leave (via `/mp-join`, `/mp-leave`, or lobby buttons) deletes the previous lobby message and posts a fresh one at the bottom.
+- **Player mentions:** Use `formatPlayerMention(player)` in `src/discord/views.ts` (`<@id>` for humans, `**name**` for bots) in player lists, auction queues, and standings. Always pass controlled `allowedMentions` so only the active turn's player/bidder actually gets pinged (`{ users: [] }` for lobbies and `/mp-status`). Use plain `player.name` in embed titles, footers, and select menu options (Discord does not render `<@id>` there).
 - **Never use `fetchReply`:** It is deprecated in `discord.js` v14. Always pass `withResponse: true` and read `response.resource?.message?.id`.
 - **Slash command prefixes:** All commands are flat top-level commands with the `mp-` prefix (`/mp-create`, `/mp-join`, `/mp-leave`, `/mp-status`, `/mp-trade`, `/mp-properties`, `/mp-mortgage`, `/mp-theme`, `/mp-company`, `/mp-calc`, `/mp-rules`, `/mp-stop`, `/mp-help`, `/mp-ping`, `/mp-profile`, `/mp-achievements`, `/mp-leaderboard`, `/mp-dev test`, `/mp-dev shutdown`) — keep the `mp-` prefix consistent and do **not** convert them to nested `/monopoly` subcommands.
 - **Developer-only commands:** `/mp-dev` has `.setDefaultMemberPermissions(0n)` (hides it from non-admins in servers) and enforces `isDeveloperUser(interaction.user.id, this.devUserId)` against `DISCORD_DEV_ID`.
@@ -59,6 +59,10 @@ Strict layer rules:
 - **Font loading on Linux/NixOS:** Never rely on multi-family CSS font fallback strings in `@napi-rs/canvas` (they can silently render blank text on NixOS). Always register fonts via `src/render/fonts.ts` (`fc-match` + `GlobalFonts.registerFromPath`).
 - All 28 companies have bespoke geometric emblems in `src/render/companySymbols.ts` and all 40 spaces have card renderers in `src/render/spaceRenderer.ts`.
 - Pre-generated PNGs live under `assets/modern/`, `assets/vintage/`, `assets/branding/`, and `assets/previews/`.
+
+### Deployment & Scripts
+- `scripts/*.ts` must import from `../src/...` (never `../dist/...`) and compile via `tsconfig.scripts.json` into `dist/scripts-build` so clean checkouts and Node 20 CI pass without `--experimental-strip-types`.
+- Production container (`Dockerfile`, `node:22-slim`) installs `fontconfig`, `fonts-dejavu-core`, and `fonts-liberation` so `@napi-rs/canvas` renders text cleanly on Railway. Persistent JSON stores (`data/profiles.json`, `data/guild-themes.json`) live at `/app/data`.
 
 ## Security & Git Hygiene
 
