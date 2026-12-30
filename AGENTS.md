@@ -60,9 +60,12 @@ Strict layer rules:
 - All 28 companies have bespoke geometric emblems in `src/render/companySymbols.ts` and all 40 spaces have card renderers in `src/render/spaceRenderer.ts`.
 - Pre-generated PNGs live under `assets/modern/`, `assets/vintage/`, `assets/branding/`, and `assets/previews/`.
 
-### Deployment & Scripts
-- `scripts/*.ts` must import from `../src/...` (never `../dist/...`) and compile via `tsconfig.scripts.json` into `dist/scripts-build` so clean checkouts and Node 20 CI pass without `--experimental-strip-types`.
-- Production container (`Dockerfile`, `node:22-slim`) installs `fontconfig`, `fonts-dejavu-core`, and `fonts-liberation` so `@napi-rs/canvas` renders text cleanly on Railway. Persistent JSON stores (`data/profiles.json`, `data/guild-themes.json`) live at `/app/data`.
+### Hosting, Deployment & Scripts
+- **Hosted on Railway:** Auto-deploys on push to `main` from GitHub using the multi-stage [Dockerfile](Dockerfile) (`node:22-slim`). Runs as a Discord Gateway worker with **no HTTP port or public domain**.
+- **Container fonts:** `Dockerfile` installs `fontconfig`, `fonts-dejavu-core`, and `fonts-liberation` (+ `fc-cache -fv`) so `@napi-rs/canvas` renders text cleanly in production.
+- **Persistent storage:** A Railway Volume is mounted at **`/app/data`** to persist `data/profiles.json` and `data/guild-themes.json` across redeploys.
+- **Commands & restarts:** Pushing code auto-redeploys on Railway; only run `npm run deploy:commands` manually when `src/discord/commands.ts` changes (skip `DISCORD_DEV_GUILD_ID` in production for global commands). Note that `/mp-dev shutdown` exits cleanly, which causes Railway's default restart policy to restart the container.
+- **Scripts:** `scripts/*.ts` must import from `../src/...` (never `../dist/...`) and compile via `tsconfig.scripts.json` into `dist/scripts-build` so clean checkouts and Node 20 CI pass without `--experimental-strip-types`.
 
 ## Security & Git Hygiene
 

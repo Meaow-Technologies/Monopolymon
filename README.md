@@ -144,6 +144,15 @@ npm run deploy:commands   # Deploy slash commands via Discord REST API
 npm start                 # Run dist/index.js
 ```
 
+### Hosting on Railway
+
+Monopolymon is hosted on [Railway](https://railway.com) using the included multi-stage [`Dockerfile`](Dockerfile) (`node:22-slim` with `fontconfig`, `fonts-dejavu-core`, and `fonts-liberation` so board PNGs render cleanly):
+
+1. Connect the GitHub repo (`main` branch) — Railway auto-detects the `Dockerfile` and **auto-deploys on every push**.
+2. Add the environment variables above in **Service → Variables** (leave `DISCORD_DEV_GUILD_ID` unset in production for global commands).
+3. Attach a **Railway Volume** mounted at **`/app/data`** so `profiles.json` and `guild-themes.json` persist across redeploys.
+4. No public domain or HTTP port is needed (Discord Gateway worker). Run `npm run deploy:commands` manually whenever slash commands change.
+
 ---
 
 ## 🏗 Architecture
@@ -187,6 +196,8 @@ Monopolymon/
 ├── scripts/                     # simulate.ts, generate-assets.ts
 ├── tests/                       # Vitest unit & regression suite
 ├── docs/RULES.md                # Full rules specification
+├── Dockerfile / .dockerignore   # Multi-stage Railway container with DejaVu/Liberation fonts
+├── tsconfig.scripts.json        # Compiles scripts/*.ts cleanly for Node 20 & 22
 ├── AGENTS.md                    # Instructions for AI coding agents
 └── .github/workflows/ci.yml     # CI (typecheck, build, test, simulate)
 ```
