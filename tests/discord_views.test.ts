@@ -230,14 +230,14 @@ describe("Discord views & component limits", () => {
     }
   });
 
-  it("builds separate Roll + Landed Space message and separate Auction message with pings", () => {
+  it("builds separate Roll + Landed Space message and separate Auction message with pings", async () => {
     const session = makeSession("classic");
     const rolled = rollDice(session.state, "u1", 1000, createSeededRng(7));
     expect(rolled.ok).toBe(true);
 
-    const rollMsg = buildRollLandingMessage(session, rolled.events);
-    expect(rollMsg.embeds).toHaveLength(2); // Embed 1: Dice roll, Embed 2: Landed space
-    expect(rollMsg.files).toHaveLength(2); // dice.png + space-X.png
+    const rollMsg = await buildRollLandingMessage(session, rolled.events);
+    expect(rollMsg.embeds).toHaveLength(2); // Embed 1: inline Dice fields, Embed 2: Landed space + spotlight board
+    expect(rollMsg.files).toHaveLength(1); // single crisp spotlight PNG combining board + arrow + zoomed card!
     expect(rollMsg.content).toContain("<@u1>");
 
     session.state.phase = { kind: "buy_decision", playerId: "u1", position: 1, price: 600 };

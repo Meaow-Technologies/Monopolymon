@@ -1,10 +1,11 @@
-import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
+import { createCanvas, loadImage, type SKRSContext2D } from "@napi-rs/canvas";
 import {
   BOARD_SPACES,
   getActiveElapsedMinutes,
   getRentTaxRate,
   isSalaryActive,
   type BoardSpace,
+  type ChanceCardId,
   type GameState,
 } from "../engine/index.js";
 import { drawCompanySymbol } from "./companySymbols.js";
@@ -30,6 +31,8 @@ import {
   getTokenAnchors,
   type TileGeometry,
 } from "./geometry.js";
+import { renderDeedCardPng } from "./deedRenderer.js";
+import { renderSpaceCardPng } from "./spaceRenderer.js";
 import { getBoardTheme, type BoardTheme, type BoardThemeId, type PlayerTokenStyle } from "./themes.js";
 
 const SHORT_NAMES: Record<string, string> = {
@@ -641,6 +644,171 @@ export function renderBoardPng(
       });
     }
   }
+
+  return canvas.toBuffer("image/png");
+}
+
+/**
+ * Renders the full 1600x1600 board with:
+ *  - A bold glowing spotlight frame around `spotlightPosition`
+ *  - A crisp directional arrow pointing from the center court to the exact landed tile
+ *  - The zoomed-in Monopolymon deed/space/Chance card composited cleanly in the center court
+ * Inspired by classic Discord board-game UX so players immediately see BOTH location & full details in one image.
+ */
+export async function renderBoardSpotlightPng(
+  themeOrId: BoardTheme | BoardThemeId,
+  state: GameState,
+  spotlightPosition: number,
+  options?: {
+    nowMs?: number;
+    chanceCardId?: ChanceCardId;
+    overlayCard?: boolean;
+  },
+): Promise<Buffer> {
+  ensureFontsRegistered();
+  const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
+  const baseBuffer = renderBoardPng(theme, state, options?.nowMs);
+  const baseImg = await loadImage(baseBuffer);
+
+  const canvas = createCanvas(BOARD_CANVAS_SIZE, BOARD_CANVAS_SIZE);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(baseImg, 0, 0);
+
+  const space = BOARD_SPACES[spotlightPosition]!;
+  const geom = getTileGeometry(spotlightPosition);
+  const { x, y, w, h } = geom.rect;
+  const targetCx = x + w / 2;
+  const targetCy = y + h / 2;
+  const centerCx = BOARD_CANVAS_SIZE / 2;
+  const centerCy = BOARD_CANVAS_SIZE / 2;
+
+  // Soft dim scrim over center court only (keeps outer board crisp & readable!)
+  ctx.save();
+  ctx.fillStyle = theme.id === "modern" ? "rgba(7, 13, 25, 0.42)" : "rgba(44, 30, 20, 0.24)";
+  ctx.fillRect(CENTER_ORIGIN, CENTER_ORIGIN, CENTER_SIZE, CENTER_SIZE);
+  ctx.restore();
+
+  // Optional center card overlay (company deed, drawn Chance, Casino, Tax, GO, Go To Jail)
+  const shouldOverlay = options?.overlayCard ?? !(space.kind === "jail" && !state.players[state.currentPlayerIndex]?.inJail);
+  let arrowStartX = centerCx;
+  let arrowStartY = centerCy;
+
+  if (shouldOverlay) {
+    const cardPng =
+      space.kind === "company"
+        ? renderDeedCardPng(theme, spotlightPosition, state)
+        : renderSpaceCardPng(theme, spotlightPosition, {
+            state,
+            ...(options?.chanceCardId ? { chanceCardId: options.chanceCardId } : {}),
+          });
+    const cardImg = await loadImage(cardPng);
+
+    // Fit nicely inside center court with generous breathing room for the pointer arrow
+    const maxW = space.kind === "company" ? 640 : 680;
+    const maxH = space.kind === "company" ? 800 : 560;
+    const scale = Math.min(maxW / cardImg.width, maxH / cardImg.height);
+    const drawW = Math.round(cardImg.width * scale);
+    const drawH = Math.round(cardImg.height * scale);
+    const drawX = Math.round(centerCx - drawW / 2);
+    const drawY = Math.round(centerCy - drawH / 2);
+
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.58)";
+    ctx.shadowBlur = 34;
+    ctx.shadowOffsetY = 14;
+    roundedRectPath(ctx, drawX - 6, drawY - 6, drawW + 12, drawH + 12, theme.id === "modern" ? 26 : 8);
+    ctx.fillStyle = theme.id === "modern" ? "#0F172A" : "#3A2C21";
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.drawImage(cardImg, drawX, drawY, drawW, drawH);
+    ctx.restore();
+
+    // Start the pointer arrow cleanly from the edge of the center card closest to the landed tile
+    const vx = targetCx - centerCx;
+    const vy = targetCy - centerCy;
+    const dist = Math.hypot(vx, vy) || 1;
+    const ux = vx / dist;
+    const uy = vy / dist;
+    const tx = ux !== 0 ? (drawW / 2 + 12) / Math.abs(ux) : Infinity;
+    const ty = uy !== 0 ? (drawH / 2 + 12) / Math.abs(uy) : Infinity;
+    const tEdge = Math.min(tx, ty);
+    arrowStartX = centerCx + ux * tEdge;
+    arrowStartY = centerCy + uy * tEdge;
+  }
+
+  // Stop the arrow cleanly RIGHT AT the spotlight tile's outer border (never overlapping the price!)
+  const dx = targetCx - arrowStartX;
+  const dy = targetCy - arrowStartY;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const hitTileX = ux !== 0 ? (w / 2 + 12) / Math.abs(ux) : Infinity;
+  const hitTileY = uy !== 0 ? (h / 2 + 12) / Math.abs(uy) : Infinity;
+  const tileEdgeOffset = Math.min(hitTileX, hitTileY);
+  const stopX = targetCx - ux * tileEdgeOffset;
+  const stopY = targetCy - uy * tileEdgeOffset;
+
+  // When there's no center card overlay, keep the arrow short & crisp near the target corner
+  if (!shouldOverlay) {
+    const maxLen = 210;
+    const rawLen = Math.hypot(stopX - arrowStartX, stopY - arrowStartY);
+    if (rawLen > maxLen) {
+      arrowStartX = stopX - ux * maxLen;
+      arrowStartY = stopY - uy * maxLen;
+    }
+  }
+  const highlightColor = theme.id === "modern" ? "#F43F5E" : "#C1272D";
+
+  // Glowing directional arrow (only draw shaft if there is visible distance)
+  if (Math.hypot(stopX - arrowStartX, stopY - arrowStartY) > 26) {
+    ctx.save();
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.lineWidth = 20;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(arrowStartX, arrowStartY);
+    ctx.lineTo(stopX - ux * 18, stopY - uy * 18);
+    ctx.stroke();
+
+    ctx.strokeStyle = highlightColor;
+    ctx.lineWidth = 12;
+    ctx.beginPath();
+    ctx.moveTo(arrowStartX, arrowStartY);
+    ctx.lineTo(stopX - ux * 18, stopY - uy * 18);
+    ctx.stroke();
+
+    // Crisp triangular arrowhead
+    const headLen = 38;
+    const headW = 24;
+    const perpX = -uy;
+    const perpY = ux;
+    ctx.fillStyle = highlightColor;
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(stopX + ux * 8, stopY + uy * 8);
+    ctx.lineTo(stopX - ux * headLen + perpX * headW, stopY - uy * headLen + perpY * headW);
+    ctx.lineTo(stopX - ux * headLen - perpX * headW, stopY - uy * headLen - perpY * headW);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Bold glowing spotlight rectangle around the exact landed square
+  ctx.save();
+  roundedRectPath(ctx, x - 5, y - 5, w + 10, h + 10, theme.id === "modern" ? 12 : 4);
+  ctx.strokeStyle = "#FFFFFF";
+  ctx.lineWidth = 16;
+  ctx.stroke();
+
+  roundedRectPath(ctx, x - 5, y - 5, w + 10, h + 10, theme.id === "modern" ? 12 : 4);
+  ctx.strokeStyle = highlightColor;
+  ctx.lineWidth = 10;
+  ctx.shadowColor = highlightColor;
+  ctx.shadowBlur = 22;
+  ctx.stroke();
+  ctx.restore();
 
   return canvas.toBuffer("image/png");
 }

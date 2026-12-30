@@ -1011,7 +1011,7 @@ export class MonopolySessionManager {
         }
         await interaction.deferUpdate();
         await this.disableMessageButtons(session.channelId, session.messageId);
-        await this.sendFreshGameMessage(session, buildRollLandingMessage(session, res.events));
+        await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
         return;
       }
 
@@ -1362,14 +1362,14 @@ export class MonopolySessionManager {
 
     if (scope === "game" && action === "roll") {
       await this.disableMessageButtons(session.channelId, session.messageId);
-      await this.sendFreshGameMessage(session, buildRollLandingMessage(session, res.events));
+      await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
       return;
     }
 
     if (scope === "bus" || (scope === "game" && action === "end") || newPhase === "game_over") {
       await this.disableMessageButtons(session.channelId, session.messageId);
       if (scope === "bus") {
-        await this.sendFreshGameMessage(session, buildRollLandingMessage(session, res.events));
+        await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
       } else {
         await this.sendFreshGameMessage(session, buildGameView(session, nowMs));
       }
@@ -1410,7 +1410,7 @@ export class MonopolySessionManager {
 
     if (rolled) {
       await this.disableMessageButtons(session.channelId, session.messageId);
-      await this.sendFreshGameMessage(session, buildRollLandingMessage(session, res.events));
+      await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
       return;
     }
 

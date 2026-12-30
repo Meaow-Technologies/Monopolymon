@@ -41,9 +41,8 @@ import {
 import {
   getBoardTheme,
   renderBoardPng,
+  renderBoardSpotlightPng,
   renderDeedCardPng,
-  renderDiceRollPng,
-  renderSpaceCardPng,
   type BoardThemeId,
 } from "../render/index.js";
 import type { RuleTopicId } from "./commands.js";
@@ -305,40 +304,44 @@ export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): R
 
 /**
  * Builds the NEW separate Roll + Landed Space message (never edits the previous board message!):
- * - Embed 1: Dice roll result + dice banner PNG
- * - Embed 2: Detailed landed space card + bespoke space PNG (company deed, GO, Jail, Casino, Tax, Chance)
- * Includes contextual action buttons (Buy/Decline, Casino, BUS, Triple, Debt, End Turn/Roll Again).
+ * - Embed 1: Ultra-clean inline Dice fields (Die 1 | Die 2 | optional Speed Die)
+ * - Embed 2: Landing summary (with Rent & Level stars if paid) + full Board spotlight PNG
+ *   highlighting the landed tile with a glowing frame, arrow, and zoomed-in deed/space card in the center.
  */
-export function buildRollLandingMessage(
+export async function buildRollLandingMessage(
   session: ActiveGameSession,
   rollEvents: readonly GameEvent[],
-): RenderedMessage {
+): Promise<RenderedMessage> {
   const { state, themeId } = session;
   const current = getCurrentPlayer(state);
   const files: AttachmentBuilder[] = [];
   const embeds: EmbedBuilder[] = [];
 
-  // Embed 1: What they rolled
-  const rollEmbed = new EmbedBuilder()
-    .setColor(themeId === "vintage" ? 0xc1272d : 0x38bdf8)
-    .setTitle(`🎲 ${current.name} rolled`);
-
+  // Embed 1: Compact inline dice readout (keeps vertical height super clean!)
+  const rollEmbed = new EmbedBuilder().setColor(themeId === "vintage" ? 0xc1272d : 0x38bdf8);
   if (state.lastRoll) {
-    const rollPng = renderDiceRollPng(themeId, state.lastRoll, current.name);
-    files.push(new AttachmentBuilder(rollPng, { name: "dice.png" }));
-    rollEmbed.setImage("attachment://dice.png");
-
-    const parts = [`**${state.lastRoll.die1} + ${state.lastRoll.die2}**`];
+    rollEmbed.addFields(
+      { name: "🎲 Die 1", value: `**${state.lastRoll.die1}**`, inline: true },
+      { name: "🎲 Die 2", value: `**${state.lastRoll.die2}**`, inline: true },
+    );
     if (state.lastRoll.speedDie) {
-      parts.push(`Speed **[${state.lastRoll.speedDie.toUpperCase()}]**`);
+      rollEmbed.addFields({
+        name: "⚡ Speed Die",
+        value: `**${state.lastRoll.speedDie.toUpperCase()}**`,
+        inline: true,
+      });
+    } else {
+      rollEmbed.addFields({
+        name: state.lastRoll.isDoubles ? "✨ Doubles" : "Total",
+        value: `**${state.lastRoll.total}**`,
+        inline: true,
+      });
     }
-    const tags = [
-      state.lastRoll.isTriple ? "TRIPLE!" : "",
-      state.lastRoll.isDoubles ? "DOUBLES!" : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
-    rollEmbed.setDescription(`${parts.join(" + ")} = **${state.lastRoll.total}**${tags ? ` — *${tags}*` : ""}`);
+    if (state.lastRoll.isTriple) {
+      rollEmbed.setFooter({ text: "TRIPLE! Jump to any space on the board." });
+    } else if (state.lastRoll.isDoubles) {
+      rollEmbed.setFooter({ text: "Doubles rolled — extra turn granted!" });
+    }
   } else {
     rollEmbed.setDescription(`${current.name} moved to **#${current.position}**.`);
   }
@@ -347,16 +350,16 @@ export function buildRollLandingMessage(
   // Determine exact space & drawn Chance card (if any) from this action's events
   const chanceEv = rollEvents.find((e) => e.type === "chance_drawn");
   const chanceCardId = chanceEv?.data?.["cardId"] as ChanceCardId | undefined;
+  const rentEv = rollEvents.find((e) => e.type === "rent_paid");
   const landedPos = current.position;
   const space = getSpace(landedPos);
 
-  const spacePng = renderSpaceCardPng(themeId, landedPos, {
-    state,
+  const spotlightPng = await renderBoardSpotlightPng(themeId, state, landedPos, {
     ...(chanceCardId ? { chanceCardId } : {}),
   });
-  files.push(new AttachmentBuilder(spacePng, { name: `space-${landedPos}.png` }));
+  files.push(new AttachmentBuilder(spotlightPng, { name: `spotlight-${landedPos}.png` }));
 
-  // Embed 2: Detailed landed space card
+  // Embed 2: Clean landing header + inline Rent/Level stars (if rent paid) + spotlight board image
   const spaceColor =
     space.kind === "company"
       ? parseHexColor(PROPERTY_GROUPS[space.group].hexColor)
@@ -368,24 +371,39 @@ export function buildRollLandingMessage(
             ? 0xf59e0b
             : 0xf43f5e;
 
-  const summaryLines = rollEvents
-    .filter((e) => e.type !== "dice_rolled" && e.type !== "player_moved")
-    .slice(-4)
-    .map((e) => `• ${e.message}`);
-
   const landEmbed = new EmbedBuilder()
     .setColor(spaceColor)
-    .setTitle(`📍 Landed on ${space.name} (#${space.position})`)
-    .setImage(`attachment://space-${landedPos}.png`);
+    .setImage(`attachment://spotlight-${landedPos}.png`);
 
-  if (space.kind === "company") {
+  if (rentEv && space.kind === "company") {
+    const creditorId = rentEv.data?.["creditorId"] as string | undefined;
+    const creditor = creditorId ? getPlayer(state, creditorId) : undefined;
+    const grossRent = Number(rentEv.data?.["grossRent"] ?? 0);
     const prop = state.properties[space.position]!;
-    const owner = prop.ownerId ? getPlayer(state, prop.ownerId) : undefined;
-    const ownerLine = owner ? `Owner: **${owner.name}**` : `**Unowned** · Price: **${formatMoney(space.price)}**`;
-    const descParts = [ownerLine, ...summaryLines];
-    landEmbed.setDescription(descParts.join("\n"));
-  } else if (summaryLines.length > 0) {
-    landEmbed.setDescription(summaryLines.join("\n"));
+    landEmbed
+      .setTitle(`Paid rent to ${creditor?.name ?? "owner"}!`)
+      .setDescription(
+        creditor
+          ? `<@${current.id}> 💸 → <@${creditor.id}>`
+          : rentEv.message,
+      )
+      .addFields(
+        { name: "Rent", value: `**${formatMoney(grossRent)}**`, inline: true },
+        {
+          name: "Level",
+          value: space.buildCost !== null ? formatLevelStars(prop.buildingLevel) : PROPERTY_GROUPS[space.group].name,
+          inline: true,
+        },
+      );
+  } else {
+    const extraEvents = rollEvents
+      .filter((e) => e.type !== "dice_rolled" && e.type !== "player_moved")
+      .slice(-3)
+      .map((e) => `• ${e.message}`);
+    landEmbed.setTitle(`Landed on ${space.name}!`);
+    if (extraEvents.length > 0) {
+      landEmbed.setDescription(extraEvents.join("\n"));
+    }
   }
 
   embeds.push(landEmbed);
@@ -393,8 +411,8 @@ export function buildRollLandingMessage(
   const shouldPing = !current.isBot && !current.bankrupt && state.phase.kind !== "game_over";
   return {
     content: shouldPing
-      ? `<@${current.id}> landed on **${space.name}**!`
-      : `**${current.name}** landed on **${space.name}**.`,
+      ? `<@${current.id}>`
+      : `**${current.name}**'s roll`,
     allowedMentions: { users: shouldPing ? [current.id] : [] },
     embeds,
     components: buildActionRows(session),
