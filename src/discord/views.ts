@@ -76,7 +76,7 @@ export function buildLobbyView(lobby: LobbyState, themeId: BoardThemeId): Render
     .setTitle(`🎲 Monopolymon Lobby — ${rules.mode.toUpperCase()}`)
     .setDescription(
       [
-        `Theme: **${theme.displayName}** *(moderators can toggle via \`/monopoly theme\`)*`,
+        `Theme: **${theme.displayName}** *(moderators can toggle via \`/theme\`)*`,
         `Rules: \`${formatRulesSummary(rules)}\``,
         "",
         `**Players (${lobby.players.length}/${rules.maxPlayers}, min ${rules.minPlayers}):**`,
@@ -721,6 +721,262 @@ function buildActionRows(
   return rows.slice(0, 5);
 }
 
+/**
+ * Builds the ephemeral `/status` live view showing the board PNG + game summary,
+ * with ONLY private menu buttons (Trade, Properties, Mortgage, Build / Sell).
+ */
+export function buildStatusView(
+  session: ActiveGameSession,
+  viewerId: string,
+  nowMs = Date.now(),
+): RenderedMessage {
+  const full = buildGameView(session, nowMs);
+  const viewer = getPlayer(session.state, viewerId);
+  const embed = full.embeds[0]!;
+  if (viewer) {
+    embed.setFooter({
+      text: `Private view for ${viewer.name} · Cash: ${formatMoney(viewer.cash)} · Use the buttons below for private menus`,
+    });
+  } else {
+    embed.setFooter({ text: "Private spectator view of the live game" });
+  }
+
+  const { id } = session;
+  const menuRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`mono:game:trade:${id}`)
+      .setLabel("Trade")
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(!viewer || viewer.bankrupt),
+    new ButtonBuilder()
+      .setCustomId(`mono:game:props:${id}`)
+      .setLabel("Properties")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(!viewer),
+    new ButtonBuilder()
+      .setCustomId(`mono:game:mortmenu:${id}`)
+      .setLabel("Mortgage")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(!viewer || viewer.bankrupt),
+    new ButtonBuilder()
+      .setCustomId(`mono:game:manage:${id}`)
+      .setLabel("Build / Sell")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(!viewer || viewer.bankrupt),
+  );
+
+  return {
+    embeds: full.embeds,
+    components: session.state.phase.kind === "game_over" ? [] : [menuRow],
+    ...(full.files ? { files: full.files } : {}),
+  };
+}
+
+/**
+ * Builds the ephemeral `/properties` view showing owned properties in a dropdown menu,
+ * plus live deed details and quick Build / Sell / Mortgage / Unmortgage buttons for the selected property.
+ */
+export function buildPropertiesDropdownView(
+  session: ActiveGameSession,
+  playerId: string,
+  selectedPosition?: number,
+): RenderedMessage {
+  const { state, id } = session;
+  const owned = Object.values(state.properties)
+    .filter((p) => p.ownerId === playerId)
+    .sort((a, b) => a.position - b.position);
+
+  if (owned.length === 0) {
+    return {
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0x64748b)
+          .setTitle("🏢 Your Properties")
+          .setDescription("You don't own any companies yet."),
+      ],
+      components: [],
+    };
+  }
+
+  const activeProp =
+    (selectedPosition !== undefined
+      ? owned.find((p) => p.position === selectedPosition)
+      : undefined) ?? owned[0]!;
+  const company = getCompany(activeProp.position);
+  const group = PROPERTY_GROUPS[company.group];
+  const liveRent = activeProp.mortgaged
+    ? 0
+    : calculateRent(company.position, state.properties, state.lastRoll?.total ?? 7);
+
+  const statusText = activeProp.mortgaged
+    ? `⚠️ Mortgaged (${activeProp.mortgageRoundsLeft ?? 0}r left · unmortgage ${formatMoney(getUnmortgageCost(company))})`
+    : activeProp.buildingLevel === 5
+      ? "🏆 Corporation (Lv 5)"
+      : activeProp.buildingLevel > 0
+        ? `🏠 ${activeProp.buildingLevel} branch(es)`
+        : "Bare lot";
+
+  const embed = new EmbedBuilder()
+    .setColor(parseHexColor(group.hexColor))
+    .setTitle(`🏢 Your Properties (${owned.length}) — ${company.name} (#${company.position})`)
+    .setDescription(
+      [
+        `**Sector:** ${group.name}`,
+        `**Status:** ${statusText}`,
+        `**Value:** ${formatMoney(company.price)} · **Current Rent:** ${formatMoney(liveRent)}`,
+        company.buildCost !== null ? `**Build Cost:** ${formatMoney(company.buildCost)} / level` : "**Non-buildable group**",
+        `**Mortgage Value:** ${formatMoney(company.mortgageValue)} · **Unmortgage (60%):** ${formatMoney(getUnmortgageCost(company))}`,
+      ].join("\n"),
+    );
+
+  const dropdown = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`mono:prop:select:${id}`)
+      .setPlaceholder("Choose a company to inspect...")
+      .addOptions(
+        owned.slice(0, 25).map((p) => {
+          const c = getCompany(p.position);
+          return {
+            label: `#${c.position} ${c.name}`,
+            description: p.mortgaged
+              ? `Mortgaged (${p.mortgageRoundsLeft ?? 0}r left)`
+              : p.buildingLevel === 5
+                ? "Corporation (Lv 5)"
+                : p.buildingLevel > 0
+                  ? `${p.buildingLevel} branch(es)`
+                  : PROPERTY_GROUPS[c.group].name,
+            value: String(p.position),
+            default: p.position === activeProp.position,
+          };
+        }),
+      ),
+  );
+
+  const buttons = new ActionRowBuilder<ButtonBuilder>();
+  if (company.buildCost !== null) {
+    buttons.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`mono:prop:build:${company.position}:${id}`)
+        .setLabel("Build")
+        .setStyle(ButtonStyle.Success)
+        .setDisabled(activeProp.mortgaged || activeProp.buildingLevel >= 5),
+      new ButtonBuilder()
+        .setCustomId(`mono:prop:sell:${company.position}:${id}`)
+        .setLabel("Sell Building")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(activeProp.buildingLevel === 0),
+    );
+  }
+  if (activeProp.mortgaged) {
+    buttons.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`mono:prop:unmort:${company.position}:${id}`)
+        .setLabel(`Unmortgage (${formatMoney(getUnmortgageCost(company))})`)
+        .setStyle(ButtonStyle.Primary),
+    );
+  } else {
+    buttons.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`mono:prop:mort:${company.position}:${id}`)
+        .setLabel(`Mortgage (+${formatMoney(company.mortgageValue)})`)
+        .setStyle(ButtonStyle.Danger),
+    );
+  }
+
+  return { embeds: [embed], components: [dropdown, buttons] };
+}
+
+/**
+ * Builds the ephemeral `/mortgage` view with separate dropdowns to mortgage bare companies
+ * and unmortgage currently mortgaged companies (showing rounds left & 60% payoff cost).
+ */
+export function buildMortgageMenuView(
+  session: ActiveGameSession,
+  playerId: string,
+): RenderedMessage {
+  const { state, id } = session;
+  const owned = Object.values(state.properties)
+    .filter((p) => p.ownerId === playerId)
+    .sort((a, b) => a.position - b.position);
+
+  const unmortgaged = owned.filter((p) => !p.mortgaged);
+  const mortgaged = owned.filter((p) => p.mortgaged);
+
+  if (owned.length === 0) {
+    return {
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0x64748b)
+          .setTitle("🏦 Mortgage Manager")
+          .setDescription("You don't own any companies to mortgage or unmortgage."),
+      ],
+      components: [],
+    };
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(0xf59e0b)
+    .setTitle("🏦 Mortgage Manager")
+    .setDescription(
+      [
+        `Mortgage gives **50%** of listed price. Unmortgaging costs **60%** (50% + 10% fee).`,
+        `Unredeemed mortgages expire after **${state.rules.mortgageDurationRounds} rounds** and go to forced auction.`,
+        "",
+        `**Active Mortgages (${mortgaged.length}):**`,
+        mortgaged.length > 0
+          ? mortgaged
+              .map((p) => {
+                const c = getCompany(p.position);
+                return `• **${c.name}** — ${p.mortgageRoundsLeft ?? 0}r left · payoff **${formatMoney(getUnmortgageCost(c))}**`;
+              })
+              .join("\n")
+          : "_None_",
+      ].join("\n"),
+    );
+
+  const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [];
+  if (unmortgaged.length > 0) {
+    rows.push(
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`mono:mm:mort:${id}`)
+          .setPlaceholder("Mortgage a company (+50% cash)...")
+          .addOptions(
+            unmortgaged.slice(0, 25).map((p) => {
+              const c = getCompany(p.position);
+              return {
+                label: `#${c.position} ${c.name} (+${formatMoney(c.mortgageValue)})`,
+                description: PROPERTY_GROUPS[c.group].name,
+                value: String(p.position),
+              };
+            }),
+          ),
+      ),
+    );
+  }
+  if (mortgaged.length > 0) {
+    rows.push(
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`mono:mm:unmort:${id}`)
+          .setPlaceholder("Unmortgage a company (pay 60%)...")
+          .addOptions(
+            mortgaged.slice(0, 25).map((p) => {
+              const c = getCompany(p.position);
+              return {
+                label: `#${c.position} ${c.name} (-${formatMoney(getUnmortgageCost(c))})`,
+                description: `${p.mortgageRoundsLeft ?? 0} round(s) remaining`,
+                value: String(p.position),
+              };
+            }),
+          ),
+      ),
+    );
+  }
+
+  return { embeds: [embed], components: rows };
+}
+
 /** Builds an ephemeral portfolio management view (Build, Sell, Mortgage, Unmortgage). */
 export function buildManagePortfolioView(
   session: ActiveGameSession,
@@ -1016,7 +1272,7 @@ export function buildRulesEmbed(topic: RuleTopicId = "overview"): EmbedBuilder {
   const content: Record<RuleTopicId, { title: string; body: string }> = {
     overview: {
       title: "Monopolymon — Overview",
-      body: "40 spaces, 28 real companies across 10 industry sectors (10× money scale). Buy companies, build branches & Corporations, trade fairly, play the Casino corner, and bankrupt your opponents!\n\nUse `/monopoly rules topic:<name>` for details on **auctions**, **building**, **mortgages**, **trading**, **casino**, **jail**, **economy**, **modes**, or **speed-die**.",
+      body: "40 spaces, 28 real companies across 10 industry sectors (10× money scale). Buy companies, build branches & Corporations, trade fairly, play the Casino corner, and bankrupt your opponents!\n\nUse `/rules topic:<name>` for details on **auctions**, **building**, **mortgages**, **trading**, **casino**, **jail**, **economy**, **modes**, or **speed-die**.",
     },
     auctions: {
       title: "Auctions (Custom Monopolymon Rules)",

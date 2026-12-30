@@ -4,8 +4,11 @@ import {
   buildCompanyEmbed,
   buildGameView,
   buildLobbyView,
+  buildMortgageMenuView,
+  buildPropertiesDropdownView,
   buildRentCalcEmbed,
   buildRulesEmbed,
+  buildStatusView,
   canManageServerTheme,
   getCommandPayloads,
   type ActiveGameSession,
@@ -42,13 +45,52 @@ function makeSession(mode: "classic" | "speed" = "classic"): ActiveGameSession {
 }
 
 describe("Discord commands & permission checks", () => {
-  it("exports valid /monopoly slash command with create, theme, company, calc, rules, stop, help", () => {
-    const [cmd] = getCommandPayloads();
-    expect(cmd?.name).toBe("monopoly");
-    const subNames = (cmd?.options ?? []).map((o) => o.name);
-    expect(subNames).toEqual(
-      expect.arrayContaining(["create", "theme", "company", "calc", "rules", "stop", "help"]),
+  it("exports all 13 top-level slash commands without /monopoly prefix", () => {
+    const names = getCommandPayloads().map((c) => c.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "create",
+        "join",
+        "leave",
+        "status",
+        "trade",
+        "properties",
+        "mortgage",
+        "theme",
+        "company",
+        "calc",
+        "rules",
+        "stop",
+        "help",
+      ]),
     );
+    expect(names).not.toContain("monopoly");
+  });
+
+  it("renders ephemeral /status with ONLY private menu buttons (no Roll/Buy/End Turn)", () => {
+    const session = makeSession("classic");
+    const view = buildStatusView(session, "u1", 1000);
+    expect(view.files).toHaveLength(1);
+    expect(view.components).toHaveLength(1);
+
+    const labels = view.components[0]!.toJSON().components.map((c) => ("label" in c ? c.label : ""));
+    expect(labels).toEqual(["Trade", "Properties", "Mortgage", "Build / Sell"]);
+  });
+
+  it("renders /properties dropdown and /mortgage dropdowns cleanly", () => {
+    const session = makeSession("classic");
+    session.state.properties[1]!.ownerId = "u1"; // Lidl
+    session.state.properties[3]!.ownerId = "u1"; // Walmart
+    session.state.properties[3]!.mortgaged = true;
+    session.state.properties[3]!.mortgageRoundsLeft = 5;
+
+    const propsView = buildPropertiesDropdownView(session, "u1", 1);
+    expect(propsView.embeds[0]!.data.title).toContain("Lidl");
+    expect(propsView.components).toHaveLength(2); // dropdown + action buttons
+
+    const mortView = buildMortgageMenuView(session, "u1");
+    expect(mortView.embeds[0]!.data.title).toContain("Mortgage");
+    expect(mortView.components).toHaveLength(2); // mortgage dropdown + unmortgage dropdown
   });
 
   it("restricts /monopoly theme to ManageGuild or Administrator", () => {

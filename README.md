@@ -126,13 +126,19 @@ npm start
 
 ### Slash Commands
 
-- `/monopoly create [mode] [thread]` — Open a lobby (`classic`, `speed`, `showdown`, `team2v2`, `custom`) with Join/Leave/Bots/Teams/Custom Rules/Start buttons.
-- `/monopoly theme <modern|vintage>` — Switch the server's board theme (**Manage Server** / **Administrator** only; updates active games live).
-- `/monopoly company <name>` — Inspect any company deed, rent table, and real-world profile (with autocomplete).
-- `/monopoly calc <name>` — Quick rent calculator across all levels.
-- `/monopoly rules [topic]` — Reference embeds for all game rules.
-- `/monopoly stop` — Stop the active lobby or game in the current channel/thread (host or moderator).
-- `/monopoly help` — Command overview.
+- `/create [mode] [thread]` — Open a lobby (`classic`, `speed`, `showdown`, `team2v2`, `custom`) with Join/Leave/Bots/Teams/Custom Rules/Start buttons.
+- `/join` — Join the active lobby in this channel/thread *(deletes the old lobby message and posts a fresh one at the bottom)*.
+- `/leave` — Leave the active lobby in this channel/thread *(deletes the old lobby message and posts a fresh one at the bottom)*.
+- `/status` — View the live board **privately (ephemeral)** with only the private menu buttons (`Trade`, `Properties`, `Mortgage`, `Build / Sell`).
+- `/trade` — Open the private **Trade Builder** for the active game.
+- `/properties` — View and manage your owned properties privately via **dropdown menu** (Build, Sell, Mortgage, Unmortgage).
+- `/mortgage` — Open the private **Mortgage / Unmortgage** dropdown menu.
+- `/theme <modern|vintage>` — Switch the server's board theme (**Manage Server** / **Administrator** only; updates active games live).
+- `/company <name>` — Inspect any company deed, rent table, and real-world profile (with autocomplete).
+- `/calc <name>` — Quick rent calculator across all levels.
+- `/rules [topic]` — Reference embeds for all game rules.
+- `/stop` — Stop the active lobby or game in the current channel/thread (host or moderator).
+- `/help` — Command overview.
 
 ## Using the Engine
 

@@ -61,8 +61,11 @@ import {
   buildGameView,
   buildLobbyView,
   buildManagePortfolioView,
+  buildMortgageMenuView,
+  buildPropertiesDropdownView,
   buildRentCalcEmbed,
   buildRulesEmbed,
+  buildStatusView,
   buildTradeBuilderView,
 } from "./views.js";
 
@@ -129,7 +132,7 @@ export class MonopolySessionManager {
   }
 
   private async handleAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
-    if (interaction.commandName !== "monopoly") return;
+    if (interaction.commandName !== "company" && interaction.commandName !== "calc") return;
     const focused = interaction.options.getFocused().trim().toLowerCase();
     const matches = COMPANY_SPACES.filter(
       (c) =>
@@ -142,25 +145,167 @@ export class MonopolySessionManager {
     await interaction.respond(matches);
   }
 
-  private async handleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    if (interaction.commandName !== "monopoly") return;
-    const sub = interaction.options.getSubcommand();
+  private getActiveLobby(channelId: string): LobbyState | undefined {
+    const id = this.channelToId.get(channelId);
+    return id ? this.lobbies.get(id) : undefined;
+  }
 
-    switch (sub) {
+  private getActiveSession(channelId: string): ActiveGameSession | undefined {
+    const id = this.channelToId.get(channelId);
+    return id ? this.sessions.get(id) : undefined;
+  }
+
+  private async handleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const cmd = interaction.commandName;
+
+    switch (cmd) {
       case "help": {
         await interaction.reply({
           embeds: [
             buildRulesEmbed("overview").setTitle("🎲 Monopolymon Commands").setDescription(
               [
-                "• `/monopoly create [mode] [thread]` — Open a game lobby (Classic, Speed, Showdown, 2v2, Custom)",
-                "• `/monopoly theme <modern|vintage>` — Switch this server's board theme *(Moderators only)*",
-                "• `/monopoly company <name>` — Inspect any company deed & rent table",
-                "• `/monopoly calc <name>` — Quick rent calculator",
-                "• `/monopoly rules [topic]` — Read rules (including custom auctions!)",
-                "• `/monopoly stop` — Stop the active lobby/game in this channel",
+                "• `/create [mode] [thread]` — Open a game lobby (Classic, Speed, Showdown, 2v2, Custom)",
+                "• `/join` — Join the active lobby in this channel/thread",
+                "• `/leave` — Leave the active lobby in this channel/thread",
+                "• `/status` — View the live board privately with Trade, Properties & Mortgage menus",
+                "• `/trade` — Open the private Trade Builder",
+                "• `/properties` — View & manage your owned properties via dropdown menu",
+                "• `/mortgage` — Mortgage or unmortgage your properties privately",
+                "• `/theme <modern|vintage>` — Switch this server's board theme *(Moderators only)*",
+                "• `/company <name>` — Inspect any company deed & rent table",
+                "• `/calc <name>` — Quick rent calculator",
+                "• `/rules [topic]` — Read rules (including custom auctions!)",
+                "• `/stop` — Stop the active lobby/game in this channel",
               ].join("\n"),
             ),
           ],
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      case "join": {
+        const lobby = this.getActiveLobby(interaction.channelId);
+        if (!lobby) {
+          await interaction.reply({
+            content: "There is no active lobby in this channel/thread. Start one with `/create`!",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const error = this.tryJoinLobby(
+          lobby,
+          interaction.user.id,
+          interaction.user.globalName ?? interaction.user.username,
+        );
+        if (error) {
+          await interaction.reply({ content: error, flags: MessageFlags.Ephemeral });
+          return;
+        }
+        await interaction.reply({
+          content: `✅ You joined the **${lobby.mode.toUpperCase()}** lobby!`,
+          flags: MessageFlags.Ephemeral,
+        });
+        await this.repostLobbyMessage(lobby);
+        return;
+      }
+
+      case "leave": {
+        const lobby = this.getActiveLobby(interaction.channelId);
+        if (!lobby) {
+          await interaction.reply({
+            content: "There is no active lobby in this channel/thread.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const outcome = this.tryLeaveLobby(lobby, interaction.user.id);
+        if (outcome === "not_in_lobby") {
+          await interaction.reply({ content: "You are not in this lobby.", flags: MessageFlags.Ephemeral });
+          return;
+        }
+        if (outcome === "cancelled") {
+          await this.deleteLobbyMessage(lobby);
+          await interaction.reply({ content: "Left the lobby. No human players remained, so the lobby was cancelled." });
+          return;
+        }
+        await interaction.reply({ content: "You left the lobby.", flags: MessageFlags.Ephemeral });
+        await this.repostLobbyMessage(lobby);
+        return;
+      }
+
+      case "status": {
+        const session = this.getActiveSession(interaction.channelId);
+        if (!session) {
+          await interaction.reply({
+            content: "There is no active game in this channel/thread.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        await interaction.editReply(buildStatusView(session, interaction.user.id));
+        return;
+      }
+
+      case "trade": {
+        const session = this.getActiveSession(interaction.channelId);
+        if (!session) {
+          await interaction.reply({
+            content: "There is no active game in this channel/thread.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const player = session.state.players.find((p) => p.id === interaction.user.id && !p.bankrupt);
+        if (!player) {
+          await interaction.reply({
+            content: "You must be an active player in this game to trade.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const draft: TradeDraft = {
+          fromPlayerId: interaction.user.id,
+          toPlayerId: null,
+          offer: { cash: 0, properties: [] },
+          request: { cash: 0, properties: [] },
+        };
+        session.tradeDrafts.set(interaction.user.id, draft);
+        await interaction.reply({
+          ...buildTradeBuilderView(session, draft),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      case "properties": {
+        const session = this.getActiveSession(interaction.channelId);
+        if (!session) {
+          await interaction.reply({
+            content: "There is no active game in this channel/thread.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.reply({
+          ...buildPropertiesDropdownView(session, interaction.user.id),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      case "mortgage": {
+        const session = this.getActiveSession(interaction.channelId);
+        if (!session) {
+          await interaction.reply({
+            content: "There is no active game in this channel/thread.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.reply({
+          ...buildMortgageMenuView(session, interaction.user.id),
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -262,7 +407,7 @@ export class MonopolySessionManager {
         const existingInChannel = this.channelToId.get(interaction.channelId);
         if (existingInChannel && !useThread) {
           await interaction.reply({
-            content: "A lobby or game is already active in this channel. Use `/monopoly stop` first or enable `thread:true`.",
+            content: "A lobby or game is already active in this channel. Use `/stop` first or enable `thread:true`.",
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -353,7 +498,7 @@ export class MonopolySessionManager {
       return;
     }
 
-    if (scope === "game" || scope === "auc" || scope === "casino" || scope === "bus" || scope === "debt" || scope === "trade" || scope === "tb") {
+    if (scope === "game" || scope === "auc" || scope === "casino" || scope === "bus" || scope === "debt" || scope === "trade" || scope === "tb" || scope === "prop") {
       const sessionId = parts[parts.length - 1]!;
       const session = this.sessions.get(sessionId);
       if (!session) {
@@ -364,6 +509,41 @@ export class MonopolySessionManager {
         await this.handleSessionButton(interaction, session, scope, parts);
       });
     }
+  }
+
+  private tryJoinLobby(lobby: LobbyState, userId: string, displayName: string): string | null {
+    const rules = createRulesConfig(lobby.mode, lobby.customRules);
+    if (lobby.players.some((p) => p.id === userId)) {
+      return "You are already in this lobby.";
+    }
+    if (lobby.players.length >= rules.maxPlayers) {
+      return "This lobby is full.";
+    }
+    const team0Count = lobby.players.filter((p) => p.team === 0).length;
+    const team1Count = lobby.players.filter((p) => p.team === 1).length;
+    lobby.players.push({
+      id: userId,
+      name: displayName,
+      ...(rules.teamMode ? { team: team0Count <= team1Count ? (0 as const) : (1 as const) } : {}),
+    });
+    return null;
+  }
+
+  private tryLeaveLobby(lobby: LobbyState, userId: string): "not_in_lobby" | "left" | "cancelled" {
+    const idx = lobby.players.findIndex((p) => p.id === userId);
+    if (idx === -1) return "not_in_lobby";
+    lobby.players.splice(idx, 1);
+    if (lobby.hostId === userId) {
+      const nextHuman = lobby.players.find((p) => !p.isBot);
+      if (nextHuman) {
+        lobby.hostId = nextHuman.id;
+      } else {
+        this.lobbies.delete(lobby.id);
+        this.channelToId.delete(lobby.channelId);
+        return "cancelled";
+      }
+    }
+    return "left";
   }
 
   private async handleLobbyButton(
@@ -381,44 +561,34 @@ export class MonopolySessionManager {
 
     switch (action) {
       case "join": {
-        if (lobby.players.some((p) => p.id === interaction.user.id)) {
-          await interaction.reply({ content: "You are already in this lobby.", flags: MessageFlags.Ephemeral });
+        const error = this.tryJoinLobby(
+          lobby,
+          interaction.user.id,
+          interaction.user.globalName ?? interaction.user.username,
+        );
+        if (error) {
+          await interaction.reply({ content: error, flags: MessageFlags.Ephemeral });
           return;
         }
-        if (lobby.players.length >= rules.maxPlayers) {
-          await interaction.reply({ content: "This lobby is full.", flags: MessageFlags.Ephemeral });
-          return;
-        }
-        const team0Count = lobby.players.filter((p) => p.team === 0).length;
-        const team1Count = lobby.players.filter((p) => p.team === 1).length;
-        lobby.players.push({
-          id: interaction.user.id,
-          name: interaction.user.globalName ?? interaction.user.username,
-          ...(rules.teamMode ? { team: team0Count <= team1Count ? (0 as const) : (1 as const) } : {}),
-        });
-        await interaction.update(buildLobbyView(lobby, themeId));
+        // Delete previous lobby message and send a fresh one at the bottom
+        await interaction.deferUpdate();
+        await this.repostLobbyMessage(lobby);
         return;
       }
 
       case "leave": {
-        const idx = lobby.players.findIndex((p) => p.id === interaction.user.id);
-        if (idx === -1) {
+        const outcome = this.tryLeaveLobby(lobby, interaction.user.id);
+        if (outcome === "not_in_lobby") {
           await interaction.reply({ content: "You are not in this lobby.", flags: MessageFlags.Ephemeral });
           return;
         }
-        lobby.players.splice(idx, 1);
-        if (lobby.hostId === interaction.user.id) {
-          const nextHuman = lobby.players.find((p) => !p.isBot);
-          if (nextHuman) {
-            lobby.hostId = nextHuman.id;
-          } else {
-            this.lobbies.delete(lobby.id);
-            this.channelToId.delete(lobby.channelId);
-            await interaction.update({ content: "Lobby cancelled (host left).", embeds: [], components: [] });
-            return;
-          }
+        if (outcome === "cancelled") {
+          await interaction.update({ content: "Lobby cancelled (host left).", embeds: [], components: [] });
+          return;
         }
-        await interaction.update(buildLobbyView(lobby, themeId));
+        // Delete previous lobby message and send a fresh one at the bottom
+        await interaction.deferUpdate();
+        await this.repostLobbyMessage(lobby);
         return;
       }
 
@@ -577,6 +747,14 @@ export class MonopolySessionManager {
         await interaction.reply({ ...buildManagePortfolioView(session, userId), flags: MessageFlags.Ephemeral });
         return;
       }
+      if (action === "props") {
+        await interaction.reply({ ...buildPropertiesDropdownView(session, userId), flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (action === "mortmenu") {
+        await interaction.reply({ ...buildMortgageMenuView(session, userId), flags: MessageFlags.Ephemeral });
+        return;
+      }
       if (action === "trade") {
         const draft: TradeDraft = {
           fromPlayerId: userId,
@@ -666,6 +844,22 @@ export class MonopolySessionManager {
       if (action === "accept") res = acceptTrade(state, userId, tradeId, nowMs);
       else if (action === "decline") res = declineTrade(state, userId, tradeId, nowMs);
       else if (action === "cancel") res = cancelTrade(state, userId, tradeId, nowMs);
+    } else if (scope === "prop") {
+      const action = parts[2]!;
+      const pos = Number(parts[3]);
+      let propRes: ActionResult;
+      if (action === "build") propRes = buildUpgrade(state, userId, pos, nowMs);
+      else if (action === "sell") propRes = sellBuilding(state, userId, pos, nowMs);
+      else if (action === "mort") propRes = mortgageProperty(state, userId, pos, nowMs);
+      else propRes = unmortgageProperty(state, userId, pos, nowMs);
+
+      if (!propRes.ok) {
+        await interaction.reply({ content: `⚠️ ${propRes.error}`, flags: MessageFlags.Ephemeral });
+        return;
+      }
+      await interaction.update(buildPropertiesDropdownView(session, userId, pos));
+      await this.updateGameMessage(session);
+      return;
     } else if (scope === "tb") {
       const action = parts[2]!;
       const draft = session.tradeDrafts.get(userId);
@@ -751,6 +945,27 @@ export class MonopolySessionManager {
         }
         await interaction.deferUpdate();
         await interaction.editReply(buildGameView(session, nowMs));
+        return;
+      }
+
+      if (scope === "prop" && action === "select") {
+        const pos = Number(interaction.values[0]);
+        await interaction.update(buildPropertiesDropdownView(session, userId, pos));
+        return;
+      }
+
+      if (scope === "mm") {
+        const pos = Number(interaction.values[0]);
+        const res =
+          action === "mort"
+            ? mortgageProperty(session.state, userId, pos, nowMs)
+            : unmortgageProperty(session.state, userId, pos, nowMs);
+        if (!res.ok) {
+          await interaction.reply({ content: `⚠️ ${res.error}`, flags: MessageFlags.Ephemeral });
+          return;
+        }
+        await interaction.update(buildMortgageMenuView(session, userId));
+        await this.updateGameMessage(session);
         return;
       }
 
@@ -909,6 +1124,35 @@ export class MonopolySessionManager {
     if (session.state.phase.kind === "game_over") {
       this.sessions.delete(session.id);
       this.channelToId.delete(session.channelId);
+    }
+  }
+
+  private async deleteLobbyMessage(lobby: LobbyState): Promise<void> {
+    if (!lobby.messageId) return;
+    const channel = await this.client.channels.fetch(lobby.channelId).catch(() => null);
+    if (!channel || !channel.isTextBased()) return;
+    const msg = await channel.messages.fetch(lobby.messageId).catch(() => null);
+    if (msg) {
+      await msg.delete().catch(() => {});
+    }
+    lobby.messageId = null;
+  }
+
+  /** Deletes the last lobby message and sends a fresh one at the bottom of the channel. */
+  private async repostLobbyMessage(lobby: LobbyState): Promise<void> {
+    const channel = await this.client.channels.fetch(lobby.channelId).catch(() => null);
+    if (!channel || !channel.isTextBased() || !("send" in channel)) return;
+    if (lobby.messageId) {
+      const oldMsg = await channel.messages.fetch(lobby.messageId).catch(() => null);
+      if (oldMsg) {
+        await oldMsg.delete().catch(() => {});
+      }
+      lobby.messageId = null;
+    }
+    const themeId = this.themeStore.getThemeId(lobby.guildId);
+    const newMsg = await channel.send(buildLobbyView(lobby, themeId)).catch(() => null);
+    if (newMsg) {
+      lobby.messageId = newMsg.id;
     }
   }
 
