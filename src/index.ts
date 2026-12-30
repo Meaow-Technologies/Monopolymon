@@ -1,9 +1,29 @@
 import { Client, Events, GatewayIntentBits } from "discord.js";
 import { loadBotConfig, MonopolySessionManager, PlayerProfileStore } from "./discord/index.js";
-import { GuildThemeStore } from "./render/index.js";
+import { ensureFontsRegistered, GuildThemeStore } from "./render/index.js";
+
+/** Formats an error without dumping request/config payloads (keeps logs secret-free). */
+function loggableError(err: unknown): string {
+  if (err instanceof Error) return `${err.name}: ${err.message}`;
+  return String(err);
+}
+
+// Last line of defence: a stray rejection/exception must be logged, not silently kill the bot.
+process.on("unhandledRejection", (reason: unknown) => {
+  console.error("Unhandled promise rejection:", loggableError(reason));
+});
+process.on("uncaughtException", (err: Error) => {
+  console.error("Uncaught exception:", loggableError(err));
+});
 
 async function main(): Promise<void> {
   const config = loadBotConfig({ requireToken: true });
+  // Register fonts once up front so the first board/deed render doesn't pay the lookup cost.
+  try {
+    ensureFontsRegistered();
+  } catch (err) {
+    console.error("Failed to register fonts:", loggableError(err));
+  }
   const themeStore = new GuildThemeStore(config.themeStorePath, config.defaultBoardTheme);
   const profileStore = new PlayerProfileStore(config.profileStorePath);
 

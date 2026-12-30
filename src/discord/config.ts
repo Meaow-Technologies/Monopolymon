@@ -10,7 +10,6 @@ export interface BotConfig {
   defaultBoardTheme: BoardThemeId;
   themeStorePath: string;
   profileStorePath: string;
-  logLevel: "debug" | "info" | "warn" | "error";
 }
 
 /**
@@ -47,7 +46,6 @@ export function loadBotConfig(options?: { requireToken?: boolean }): BotConfig {
   const devGuildIdRaw = (process.env["DISCORD_DEV_GUILD_ID"] ?? "").trim();
   const devUserIdRaw = (process.env["DISCORD_DEV_ID"] ?? "").trim();
   const themeRaw = (process.env["DEFAULT_BOARD_THEME"] ?? "modern").trim().toLowerCase();
-  const logRaw = (process.env["LOG_LEVEL"] ?? "info").trim().toLowerCase();
 
   if (requireToken && !discordToken) {
     throw new Error(
@@ -61,10 +59,6 @@ export function loadBotConfig(options?: { requireToken?: boolean }): BotConfig {
   }
 
   const defaultBoardTheme: BoardThemeId = isBoardThemeId(themeRaw) ? themeRaw : "modern";
-  const logLevel =
-    logRaw === "debug" || logRaw === "info" || logRaw === "warn" || logRaw === "error"
-      ? logRaw
-      : "info";
 
   return {
     discordToken,
@@ -74,6 +68,5 @@ export function loadBotConfig(options?: { requireToken?: boolean }): BotConfig {
     defaultBoardTheme,
     themeStorePath: resolve(process.cwd(), "data/guild-themes.json"),
     profileStorePath: resolve(process.cwd(), "data/profiles.json"),
-    logLevel,
   };
 }

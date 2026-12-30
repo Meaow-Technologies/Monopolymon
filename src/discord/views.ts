@@ -8,10 +8,12 @@ import {
   StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle,
+  type APISelectMenuOption,
 } from "discord.js";
 import {
   BOARD_SPACES,
   calculateRent,
+  CHANCE_CARDS,
   COMPANY_SPACES,
   createRulesConfig,
   evaluateTradeBalance,
@@ -42,7 +44,7 @@ import {
 } from "../engine/index.js";
 import {
   getBoardTheme,
-  renderBoardPng,
+  renderBoardPngAsync,
   renderBoardSpotlightPng,
   renderDeedCardPng,
   type BoardThemeId,
@@ -59,6 +61,13 @@ import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 
 export const TOKEN_EMOJIS = ["◆", "★", "♛", "⬡", "🛡"] as const;
 
+const EMBED_DESCRIPTION_LIMIT = 4096;
+const EMBED_FIELD_VALUE_LIMIT = 1024;
+const EMBED_TITLE_LIMIT = 256;
+const SELECT_OPTION_LABEL_LIMIT = 100;
+const SELECT_OPTION_DESCRIPTION_LIMIT = 100;
+const BUTTON_LABEL_LIMIT = 80;
+
 export interface RenderedMessage {
   content?: string;
   allowedMentions?: { users: string[] };
@@ -69,6 +78,24 @@ export interface RenderedMessage {
 
 function formatMoney(n: number): string {
   return `$${n.toLocaleString()}`;
+}
+
+/** Truncates display text to a Discord hard limit without splitting a surrogate pair. */
+function clipText(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  let cut = text.slice(0, Math.max(0, maxLength - 1));
+  const lastCode = cut.charCodeAt(cut.length - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut}…`;
+}
+
+/**
+ * Freezes the mutable game state for the duration of an async view build.
+ * Async renders encode the PNG after drawing synchronously, so any embed/component
+ * text read after an `await` must come from the same snapshot as the rendered image.
+ */
+function snapshotSession(session: ActiveGameSession): ActiveGameSession {
+  return { ...session, state: structuredClone(session.state) };
 }
 
 function formatPlayerMention(player: { id: string; name: string; isBot?: boolean }): string {
@@ -103,13 +130,16 @@ export function buildLobbyView(lobby: LobbyState, themeId: BoardThemeId): Render
     .setColor(themeId === "vintage" ? 0xc1272d : 0x10b981)
     .setTitle(`🎲 Monopolymon Lobby — ${rules.mode.toUpperCase()}`)
     .setDescription(
-      [
-        `Theme: **${theme.displayName}** *(moderators can toggle via \`/mp-theme\`)*`,
-        `Rules: \`${formatRulesSummary(rules)}\``,
-        "",
-        `**Players (${lobby.players.length}/${rules.maxPlayers}, min ${rules.minPlayers}):**`,
-        lines.length > 0 ? lines.join("\n") : "_No players yet — click Join!_",
-      ].join("\n"),
+      clipText(
+        [
+          `Theme: **${theme.displayName}** *(moderators can toggle via \`/mp-theme\`)*`,
+          `Rules: \`${formatRulesSummary(rules)}\``,
+          "",
+          `**Players (${lobby.players.length}/${rules.maxPlayers}, min ${rules.minPlayers}):**`,
+          lines.length > 0 ? lines.join("\n") : "_No players yet — click Join!_",
+        ].join("\n"),
+        EMBED_DESCRIPTION_LIMIT,
+      ),
     )
     .setFooter({ text: `Host: click Start when ready · Lobby ID: ${lobby.id}` });
 
@@ -296,10 +326,21 @@ export function formatAuctionTimerContent(
  * - Embed 2: Board image ONLY (big, crisp, uncluttered 1600x1600 PNG)
  * Pings the active human player cleanly in message `content` with a live countdown timer.
  */
-export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): RenderedMessage {
-  const { state, themeId } = session;
-  const pngBuffer = renderBoardPng(themeId, state, nowMs);
-  const file = new AttachmentBuilder(pngBuffer, { name: "board.png" });
+export async function buildGameView(
+  session: ActiveGameSession,
+  nowMs = Date.now(),
+): Promise<RenderedMessage> {
+  return buildGameViewFromSnapshot(snapshotSession(session), nowMs);
+}
+
+/** Builds the game view from an already-snapshotted session (no further state reads). */
+async function buildGameViewFromSnapshot(
+  snapshot: ActiveGameSession,
+  nowMs: number,
+): Promise<RenderedMessage> {
+  const { state, themeId } = snapshot;
+  // renderBoardPngAsync draws the board synchronously from the snapshot before awaiting encode.
+  const pngPromise = renderBoardPngAsync(themeId, state, nowMs);
   const currentPlayer = getCurrentPlayer(state);
 
   const playerLines = state.players
@@ -340,7 +381,7 @@ export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): R
         ? "🏆 Final Standings"
         : `Round ${state.round} · ${state.rules.mode.toUpperCase()}`,
     )
-    .setDescription(playerLines || "—");
+    .setDescription(clipText(playerLines || "—", EMBED_DESCRIPTION_LIMIT));
 
   if (state.phase.kind === "game_over") {
     addPhaseField(playersEmbed, state);
@@ -355,7 +396,10 @@ export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): R
     const tips = getSetCompletionTips(state, currentPlayer.id);
     if (tips.length > 0) {
       playersEmbed.setFooter({
-        text: `💡 Tip: ${currentPlayer.name} needs ${tips[0]!.missingName} (#${tips[0]!.missingPosition}) to complete ${tips[0]!.groupName}!`,
+        text: clipText(
+          `💡 Tip: ${currentPlayer.name} needs ${tips[0]!.missingName} (#${tips[0]!.missingPosition}) to complete ${tips[0]!.groupName}!`,
+          2000,
+        ),
       });
     }
   }
@@ -371,9 +415,10 @@ export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): R
     !currentPlayer.isBot &&
     !currentPlayer.bankrupt;
 
-  const content = formatTurnTimerContent(session, nowMs, shouldPing);
-
-  const components = buildActionRows(session);
+  const content = formatTurnTimerContent(snapshot, nowMs, shouldPing);
+  const components = buildActionRows(snapshot);
+  const pngBuffer = await pngPromise;
+  const file = new AttachmentBuilder(pngBuffer, { name: "board.png" });
   return {
     content,
     allowedMentions: { users: shouldPing ? [currentPlayer.id] : [] },
@@ -393,9 +438,10 @@ export async function buildRollLandingMessage(
   session: ActiveGameSession,
   rollEvents: readonly GameEvent[],
 ): Promise<RenderedMessage> {
-  const { state, themeId } = session;
+  const snapshot = snapshotSession(session);
+  const { state, themeId } = snapshot;
+  const nowMs = Date.now();
   const current = getCurrentPlayer(state);
-  const files: AttachmentBuilder[] = [];
   const embeds: EmbedBuilder[] = [];
 
   // Embed 1: Compact inline dice readout (keeps vertical height super clean!)
@@ -424,21 +470,30 @@ export async function buildRollLandingMessage(
       rollEmbed.setFooter({ text: "Doubles rolled — extra turn granted!" });
     }
   } else {
-    rollEmbed.setDescription(`${current.name} moved to **#${current.position}**.`);
+    rollEmbed.setDescription(
+      clipText(`${current.name} moved to **#${current.position}**.`, EMBED_DESCRIPTION_LIMIT),
+    );
   }
   embeds.push(rollEmbed);
 
   // Determine exact space & drawn Chance card (if any) from this action's events
   const chanceEv = rollEvents.find((e) => e.type === "chance_drawn");
   const chanceCardId = chanceEv?.data?.["cardId"] as ChanceCardId | undefined;
+  const chanceCard = chanceCardId ? CHANCE_CARDS[chanceCardId] : undefined;
+  const chanceLine = chanceCard
+    ? `❓ **Chance: ${chanceCard.title}** — ${chanceCard.description}`
+    : chanceEv
+      ? `❓ ${chanceEv.message}`
+      : undefined;
   const rentEv = rollEvents.find((e) => e.type === "rent_paid");
   const landedPos = current.position;
   const space = getSpace(landedPos);
 
-  const spotlightPng = await renderBoardSpotlightPng(themeId, state, landedPos, {
+  // Draws synchronously from the snapshot, then awaits only the PNG encode.
+  const spotlightPromise = renderBoardSpotlightPng(themeId, state, landedPos, {
     ...(chanceCardId ? { chanceCardId } : {}),
+    nowMs,
   });
-  files.push(new AttachmentBuilder(spotlightPng, { name: `spotlight-${landedPos}.png` }));
 
   // Embed 2: Clean landing header + inline Rent/Level stars (if rent paid) + spotlight board image
   const spaceColor =
@@ -454,12 +509,13 @@ export async function buildRollLandingMessage(
 
   const landEmbed = new EmbedBuilder()
     .setColor(spaceColor)
-    .setAuthor({ name: `${current.name}'s turn` })
+    .setAuthor({ name: clipText(`${current.name}'s turn`, EMBED_TITLE_LIMIT) })
     .setImage(`attachment://spotlight-${landedPos}.png`)
     .setFooter({
       text: `${getBoardTheme(themeId).displayName} Edition · Round ${state.round} · ${state.rules.mode.toUpperCase()}`,
     });
 
+  let chanceSurfaced = false;
   if (rentEv && space.kind === "company") {
     const creditorId = rentEv.data?.["creditorId"] as string | undefined;
     const creditor = creditorId ? getPlayer(state, creditorId) : undefined;
@@ -476,11 +532,14 @@ export async function buildRollLandingMessage(
             : "Bare lot";
 
     landEmbed
-      .setTitle(`Paid rent to ${creditor?.name ?? "owner"}!`)
+      .setTitle(clipText(`Paid rent to ${creditor?.name ?? "owner"}!`, EMBED_TITLE_LIMIT))
       .setDescription(
-        creditor
-          ? `<@${current.id}> 🏦 → <@${creditor.id}> 👛${taxAmount > 0 ? `\n*(Bank took **${formatMoney(taxAmount)}** rent tax)*` : ""}`
-          : rentEv.message,
+        clipText(
+          creditor
+            ? `<@${current.id}> 🏦 → <@${creditor.id}> 👛${taxAmount > 0 ? `\n*(Bank took **${formatMoney(taxAmount)}** rent tax)*` : ""}`
+            : rentEv.message,
+          EMBED_DESCRIPTION_LIMIT,
+        ),
       )
       .addFields(
         { name: "💵 Property Rent", value: `**${formatMoney(grossRent)}**`, inline: true },
@@ -490,8 +549,15 @@ export async function buildRollLandingMessage(
     const group = PROPERTY_GROUPS[space.group];
     const ownedInGroup = group.positions.filter((pos) => state.properties[pos]?.ownerId === current.id).length;
     landEmbed
-      .setTitle(`${space.name} (#${space.position}) is unowned!`)
-      .setDescription(`**${group.name}** (${ownedInGroup}/${group.positions.length} owned by ${current.name})`)
+      .setTitle(
+        clipText(`${space.name} (#${space.position}) is unowned!`, EMBED_TITLE_LIMIT),
+      )
+      .setDescription(
+        clipText(
+          `**${group.name}** (${ownedInGroup}/${group.positions.length} owned by ${current.name})`,
+          EMBED_DESCRIPTION_LIMIT,
+        ),
+      )
       .addFields(
         { name: "💰 Price", value: `**${formatMoney(space.price)}**`, inline: true },
         { name: "🔨 Auction Start (10%)", value: `**${formatMoney(getAuctionOpeningBid(space.price, state.rules))}**`, inline: true },
@@ -513,36 +579,64 @@ export async function buildRollLandingMessage(
         { name: "Cash Left", value: `**${formatMoney(current.cash)}**`, inline: true },
       );
   } else if (chanceCardId) {
-    const chanceEvMsg = rollEvents.find((e) => e.type === "chance_drawn")?.message ?? "";
+    chanceSurfaced = true;
+    const extraEvents = rollEvents
+      .filter(
+        (e) =>
+          e.type !== "dice_rolled" && e.type !== "player_moved" && e.type !== "chance_drawn",
+      )
+      .slice(-4)
+      .map((e) => `• ${e.message}`);
     landEmbed
-      .setTitle(`❓ Chance — ${chanceEvMsg.replace(/^.*Chance:\s*/, "").split(" — ")[0] ?? "Card Drawn"}`)
+      .setTitle(
+        clipText(`❓ Chance — ${chanceCard?.title ?? "Card Drawn"}`, EMBED_TITLE_LIMIT),
+      )
       .setDescription(
-        rollEvents
-          .filter((e) => e.type !== "dice_rolled" && e.type !== "player_moved")
-          .slice(-4)
-          .map((e) => `• ${e.message}`)
-          .join("\n") || "Resolved!",
+        clipText(
+          [chanceLine, ...extraEvents].filter(Boolean).join("\n") || "Resolved!",
+          EMBED_DESCRIPTION_LIMIT,
+        ),
       );
   } else {
     const extraEvents = rollEvents
-      .filter((e) => e.type !== "dice_rolled" && e.type !== "player_moved")
+      .filter(
+        (e) =>
+          e.type !== "dice_rolled" &&
+          e.type !== "player_moved" &&
+          (e.type !== "chance_drawn" || !chanceLine),
+      )
       .slice(-3)
       .map((e) => `• ${e.message}`);
-    landEmbed.setTitle(`Landed on ${space.name}!`);
+    landEmbed.setTitle(clipText(`Landed on ${space.name}!`, EMBED_TITLE_LIMIT));
     if (extraEvents.length > 0) {
-      landEmbed.setDescription(extraEvents.join("\n"));
+      landEmbed.setDescription(clipText(extraEvents.join("\n"), EMBED_DESCRIPTION_LIMIT));
     }
+  }
+
+  // A drawn Chance card usually moves the player; always surface the card text even when
+  // the destination took one of the rent/buy/casino/tax branches above.
+  if (chanceCardId && chanceLine && !chanceSurfaced) {
+    const existingDescription = landEmbed.data.description;
+    landEmbed.setDescription(
+      clipText(
+        existingDescription ? `${existingDescription}\n${chanceLine}` : chanceLine,
+        EMBED_DESCRIPTION_LIMIT,
+      ),
+    );
   }
 
   embeds.push(landEmbed);
 
   const shouldPing = !current.isBot && !current.bankrupt && state.phase.kind !== "game_over";
+  const content = formatTurnTimerContent(snapshot, nowMs, shouldPing);
+  const components = buildActionRows(snapshot);
+  const spotlightPng = await spotlightPromise;
   return {
-    content: formatTurnTimerContent(session, Date.now(), shouldPing),
+    content,
     allowedMentions: { users: shouldPing ? [current.id] : [] },
     embeds,
-    components: buildActionRows(session),
-    files,
+    components,
+    files: [new AttachmentBuilder(spotlightPng, { name: `spotlight-${landedPos}.png` })],
   };
 }
 
@@ -554,6 +648,7 @@ export function buildAuctionMessage(session: ActiveGameSession): RenderedMessage
   const { state, id, themeId } = session;
   if (state.phase.kind !== "auction") {
     return {
+      allowedMentions: { users: [] },
       embeds: [new EmbedBuilder().setColor(0x64748b).setTitle("🔨 Auction closed")],
       components: [],
     };
@@ -579,12 +674,15 @@ export function buildAuctionMessage(session: ActiveGameSession): RenderedMessage
     .setTitle(`🔨 Auction: ${company.name} (#${company.position})`)
     .setImage(`attachment://auction-${company.id}.png`)
     .setDescription(
-      [
-        `Listed: **${formatMoney(company.price)}** · Opening: **${formatMoney(auction.openingBid)}** *(90% off)*`,
-        `Current bid: **${formatMoney(auction.currentBid)}**${leader ? ` by ${formatPlayerMention(leader)}` : " *(no bids yet)*"}`,
-        `Next bidder: ${bidder ? formatPlayerMention(bidder) : "**—**"} · Timeout ${relativeTimestamp(auction.deadlineMs)}`,
-        `Order: ${queueText || "—"}`,
-      ].join("\n"),
+      clipText(
+        [
+          `Listed: **${formatMoney(company.price)}** · Opening: **${formatMoney(auction.openingBid)}** *(90% off)*`,
+          `Current bid: **${formatMoney(auction.currentBid)}**${leader ? ` by ${formatPlayerMention(leader)}` : " *(no bids yet)*"}`,
+          `Next bidder: ${bidder ? formatPlayerMention(bidder) : "**—**"} · Timeout ${relativeTimestamp(auction.deadlineMs)}`,
+          `Order: ${queueText || "—"}`,
+        ].join("\n"),
+        EMBED_DESCRIPTION_LIMIT,
+      ),
     );
 
   const shouldPing = Boolean(bidder && !bidder.isBot);
@@ -611,7 +709,7 @@ export function buildAuctionClosedMessage(
       new EmbedBuilder()
         .setColor(0x10b981)
         .setTitle(`🔨 Auction Ended: ${company.name} (#${company.position})`)
-        .setDescription(resultText),
+        .setDescription(clipText(resultText, EMBED_DESCRIPTION_LIMIT)),
     ],
     components: [],
     files: [],
@@ -659,9 +757,12 @@ export function buildActionNoticeMessage(
   const embed = new EmbedBuilder()
     .setColor(color)
     .setTitle(title)
-    .setDescription(lines.join("\n") || "Action completed.")
+    .setDescription(clipText(lines.join("\n") || "Action completed.", EMBED_DESCRIPTION_LIMIT))
     .setFooter({
-      text: `${current.name} · Cash: ${formatMoney(current.cash)} · Round ${state.round}`,
+      text: clipText(
+        `${current.name} · Cash: ${formatMoney(current.cash)} · Round ${state.round}`,
+        2000,
+      ),
     });
 
   return {
@@ -708,12 +809,15 @@ function addPhaseField(embed: EmbedBuilder, state: GameState): void {
       const leader = p.highestBidderId ? getPlayer(state, p.highestBidderId) : undefined;
       const orderText = p.eligibleOrder.map((id) => getPlayer(state, id)?.name ?? id).join(" → ");
       embed.addFields({
-        name: `🔨 Auction: ${c.name} (Listed ${formatMoney(c.price)})`,
-        value: [
-          `Opening: **${formatMoney(p.openingBid)}** · Current: **${formatMoney(p.currentBid)}**${leader ? ` by **${leader.name}**` : " *(no bids yet)*"}`,
-          `Up next: **${bidder?.name ?? "—"}** · Timeout ${relativeTimestamp(p.deadlineMs)}`,
-          `Queue: ${orderText || "—"}`,
-        ].join("\n"),
+        name: clipText(`🔨 Auction: ${c.name} (Listed ${formatMoney(c.price)})`, EMBED_TITLE_LIMIT),
+        value: clipText(
+          [
+            `Opening: **${formatMoney(p.openingBid)}** · Current: **${formatMoney(p.currentBid)}**${leader ? ` by **${leader.name}**` : " *(no bids yet)*"}`,
+            `Up next: **${bidder?.name ?? "—"}** · Timeout ${relativeTimestamp(p.deadlineMs)}`,
+            `Queue: ${orderText || "—"}`,
+          ].join("\n"),
+          EMBED_FIELD_VALUE_LIMIT,
+        ),
         inline: false,
       });
       return;
@@ -744,7 +848,10 @@ function addPhaseField(embed: EmbedBuilder, state: GameState): void {
       const shortfall = Math.max(0, p.amountOwed - (debtor?.cash ?? 0));
       embed.addFields({
         name: `🚨 Debt Resolution: ${debtor?.name ?? "Player"}`,
-        value: `Owes **${formatMoney(p.amountOwed)}** (${p.reason}) · Shortfall: **${formatMoney(shortfall)}** · Deadline ${relativeTimestamp(p.deadlineMs)}.`,
+        value: clipText(
+          `Owes **${formatMoney(p.amountOwed)}** (${p.reason}) · Shortfall: **${formatMoney(shortfall)}** · Deadline ${relativeTimestamp(p.deadlineMs)}.`,
+          EMBED_FIELD_VALUE_LIMIT,
+        ),
         inline: false,
       });
       return;
@@ -773,7 +880,7 @@ function addPhaseField(embed: EmbedBuilder, state: GameState): void {
         .join("\n");
       embed.addFields({
         name: "Final Standings",
-        value: ranked,
+        value: clipText(ranked, EMBED_FIELD_VALUE_LIMIT),
         inline: false,
       });
       return;
@@ -781,7 +888,7 @@ function addPhaseField(embed: EmbedBuilder, state: GameState): void {
   }
 }
 
-function buildActionRows(
+export function buildActionRows(
   session: ActiveGameSession,
 ): Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> {
   const { state, id } = session;
@@ -1123,7 +1230,7 @@ function buildActionRows(
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(`mono:trade:accept:${pending.id}:${id}`)
-          .setLabel(`Accept ${from}→${to} Trade`)
+          .setLabel(clipText(`Accept ${from}→${to} Trade`, BUTTON_LABEL_LIMIT))
           .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
           .setCustomId(`mono:trade:decline:${pending.id}:${id}`)
@@ -1144,26 +1251,29 @@ function buildActionRows(
  * Builds the ephemeral `/status` live view showing the board PNG + game summary,
  * with ONLY private menu buttons (Trade, Properties, Mortgage, Build / Sell).
  */
-export function buildStatusView(
+export async function buildStatusView(
   session: ActiveGameSession,
   viewerId: string,
   nowMs = Date.now(),
-): RenderedMessage {
-  const full = buildGameView(session, nowMs);
-  const viewer = getPlayer(session.state, viewerId);
+): Promise<RenderedMessage> {
+  // One snapshot feeds both the board render and the private footer/tips/menu.
+  const snapshot = snapshotSession(session);
+  const { state } = snapshot;
+  const full = await buildGameViewFromSnapshot(snapshot, nowMs);
+  const viewer = getPlayer(state, viewerId);
   const embed = full.embeds[0]!;
-  const elapsedMin = getActiveElapsedMinutes(session.state, nowMs);
-  const salaryOn = isSalaryActive(session.state, nowMs);
-  const taxPct = Math.round(getRentTaxRate(session.state.rules, elapsedMin) * 100);
+  const elapsedMin = getActiveElapsedMinutes(state, nowMs);
+  const salaryOn = isSalaryActive(state, nowMs);
+  const taxPct = Math.round(getRentTaxRate(state.rules, elapsedMin) * 100);
 
   embed.setFooter({
     text: viewer
-      ? `Private view · Cash ${formatMoney(viewer.cash)} · Salary ${salaryOn ? "ON" : "OFF"} · Tax ${taxPct}% · Jackpot ${formatMoney(session.state.casinoJackpot)}`
+      ? `Private view · Cash ${formatMoney(viewer.cash)} · Salary ${salaryOn ? "ON" : "OFF"} · Tax ${taxPct}% · Jackpot ${formatMoney(state.casinoJackpot)}`
       : `Spectator view · Salary ${salaryOn ? "ON" : "OFF"} · Tax ${taxPct}%`,
   });
 
-  if (viewer && !viewer.bankrupt && session.state.phase.kind !== "game_over") {
-    const viewerTips = getSetCompletionTips(session.state, viewer.id);
+  if (viewer && !viewer.bankrupt && state.phase.kind !== "game_over") {
+    const viewerTips = getSetCompletionTips(state, viewer.id);
     if (viewerTips.length > 0) {
       embed.addFields({
         name: "💡 Your Set Tips",
@@ -1177,7 +1287,7 @@ export function buildStatusView(
     }
   }
 
-  const { id } = session;
+  const { id } = snapshot;
   const menuRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`mono:game:trade:${id}`)
@@ -1203,7 +1313,7 @@ export function buildStatusView(
   return {
     allowedMentions: { users: [] },
     embeds: full.embeds,
-    components: session.state.phase.kind === "game_over" ? [] : [menuRow],
+    components: state.phase.kind === "game_over" ? [] : [menuRow],
     ...(full.files ? { files: full.files } : {}),
   };
 }
@@ -1228,29 +1338,37 @@ export function buildPropertiesDropdownView(
   const isAll =
     targetPlayerId === ALL_PROPERTIES_TARGET || (targetPlayerId === undefined && !viewerIsPlayer);
 
-  const buildSwitcherRow = (activeValue: string) =>
-    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+  const buildSwitcherRow = (activeValue: string) => {
+    const options: APISelectMenuOption[] = [
+      {
+        label: "🌐 All Properties (28)",
+        description: "View every company on the board with ownership",
+        value: ALL_PROPERTIES_TARGET,
+        default: activeValue === ALL_PROPERTIES_TARGET,
+      },
+      ...state.players.map((p, idx) => {
+        const count = Object.values(state.properties).filter((pr) => pr.ownerId === p.id).length;
+        return {
+          label: clipText(
+            `${TOKEN_EMOJIS[idx % TOKEN_EMOJIS.length]} ${p.name}${p.id === viewerId ? " (You)" : ""}`,
+            SELECT_OPTION_LABEL_LIMIT,
+          ),
+          description: clipText(
+            `${count} company(s) · ${formatMoney(p.cash)}${p.bankrupt ? " · OUT" : ""}`,
+            SELECT_OPTION_DESCRIPTION_LIMIT,
+          ),
+          value: p.id,
+          default: p.id === activeValue,
+        };
+      }),
+    ];
+    return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
       new StringSelectMenuBuilder()
         .setCustomId(`mono:prop:owner:${id}`)
         .setPlaceholder("Switch view: All Properties or any player...")
-        .addOptions(
-          {
-            label: "🌐 All Properties (28)",
-            description: "View every company on the board with ownership",
-            value: ALL_PROPERTIES_TARGET,
-            default: activeValue === ALL_PROPERTIES_TARGET,
-          },
-          ...state.players.map((p, idx) => {
-            const count = Object.values(state.properties).filter((pr) => pr.ownerId === p.id).length;
-            return {
-              label: `${TOKEN_EMOJIS[idx % TOKEN_EMOJIS.length]} ${p.name}${p.id === viewerId ? " (You)" : ""}`.slice(0, 100),
-              description: `${count} company(s) · ${formatMoney(p.cash)}${p.bankrupt ? " · OUT" : ""}`.slice(0, 100),
-              value: p.id,
-              default: p.id === activeValue,
-            };
-          }),
-        ),
+        .addOptions(options),
     );
+  };
 
   if (isAll) {
     const ownedCount = COMPANY_SPACES.filter((c) => state.properties[c.position]?.ownerId !== null).length;
@@ -1275,14 +1393,17 @@ export function buildPropertiesDropdownView(
       .setColor(0x10b981)
       .setTitle(`🌐 All Properties (${ownedCount}/${COMPANY_SPACES.length} owned)`)
       .setDescription(
-        [
-          ...groupLines,
-          "",
-          "_Select any company from the dropdowns below to open its full deed card image & rent table in a separate message._",
-        ].join("\n"),
+        clipText(
+          [
+            ...groupLines,
+            "",
+            "_Select any company from the dropdowns below to open its full deed card image & rent table in a separate message._",
+          ].join("\n"),
+          EMBED_DESCRIPTION_LIMIT,
+        ),
       );
 
-    const formatOption = (c: CompanySpace) => {
+    const formatOption = (c: CompanySpace): APISelectMenuOption => {
       const prop = state.properties[c.position]!;
       const owner = prop.ownerId ? getPlayer(state, prop.ownerId) : undefined;
       const baseDesc = owner ? `(owned by ${owner.name})` : "(unowned)";
@@ -1292,8 +1413,14 @@ export function buildPropertiesDropdownView(
           ? ` · ${formatLevelStars(prop.buildingLevel)}`
           : "";
       return {
-        label: `#${c.position} ${c.name} (${formatMoney(c.price)})`.slice(0, 100),
-        description: `${baseDesc}${extra}`.slice(0, 100),
+        label: clipText(
+          `#${c.position} ${c.name} (${formatMoney(c.price)})`,
+          SELECT_OPTION_LABEL_LIMIT,
+        ),
+        description: clipText(
+          `${baseDesc}${extra}`,
+          SELECT_OPTION_DESCRIPTION_LIMIT,
+        ),
         value: String(c.position),
       };
     };
@@ -1318,7 +1445,7 @@ export function buildPropertiesDropdownView(
       ),
     ];
 
-    return { embeds: [embed], components: rows };
+    return { allowedMentions: { users: [] }, embeds: [embed], components: rows };
   }
 
   const resolvedTargetId = targetPlayerId ?? viewerId;
@@ -1366,27 +1493,50 @@ export function buildPropertiesDropdownView(
   const embed = new EmbedBuilder()
     .setColor(isSelf ? 0x38bdf8 : 0xa855f7)
     .setTitle(
-      isSelf
-        ? `🏢 Your Properties (${owned.length})`
-        : `🔍 ${target.name}'s Properties (${owned.length})`,
+      clipText(
+        isSelf
+          ? `🏢 Your Properties (${owned.length})`
+          : `🔍 ${target.name}'s Properties (${owned.length})`,
+        EMBED_TITLE_LIMIT,
+      ),
     )
     .setDescription(
-      owned.length === 0
-        ? `${summaryHeader}\n\n_${isSelf ? "You don't" : `${target.name} doesn't`} own any companies yet._`
-        : [
-            summaryHeader,
-            "",
-            ...groupLines,
-            "",
-            "_Pick a company below to open its full deed card image & rent table in a separate message._",
-          ].join("\n"),
+      clipText(
+        owned.length === 0
+          ? `${summaryHeader}\n\n_${isSelf ? "You don't" : `${target.name} doesn't`} own any companies yet._`
+          : [
+              summaryHeader,
+              "",
+              ...groupLines,
+              "",
+              "_Pick a company below to open its full deed card image & rent table in a separate message._",
+            ].join("\n"),
+        EMBED_DESCRIPTION_LIMIT,
+      ),
     );
 
   const tips = getSetCompletionTips(state, target.id);
   if (tips.length > 0) {
     embed.addFields({
-      name: isSelf ? "💡 Your Set Tips" : `💡 ${target.name} Is Close To`,
-      value: tips.slice(0, 3).map((t) => `• ${t.message}`).join("\n"),
+      name: clipText(
+        isSelf ? "💡 Your Set Tips" : `💡 ${target.name} Is Close To`,
+        EMBED_TITLE_LIMIT,
+      ),
+      value: clipText(
+        tips.slice(0, 3).map((t) => `• ${t.message}`).join("\n"),
+        EMBED_FIELD_VALUE_LIMIT,
+      ),
+      inline: false,
+    });
+  }
+
+  if (owned.length > 25) {
+    embed.addFields({
+      name: "ℹ️ Showing First 25",
+      value: clipText(
+        `Only the first 25 of ${owned.length} owned companies are listed in the dropdown.`,
+        EMBED_FIELD_VALUE_LIMIT,
+      ),
       inline: false,
     });
   }
@@ -1400,7 +1550,12 @@ export function buildPropertiesDropdownView(
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()
           .setCustomId(`mono:prop:select:${id}`)
-          .setPlaceholder(`Inspect one of ${isSelf ? "your" : `${target.name}'s`} deed cards...`)
+          .setPlaceholder(
+            clipText(
+              `Inspect one of ${isSelf ? "your" : `${target.name}'s`} deed cards...`,
+              100,
+            ),
+          )
           .addOptions(
             owned.slice(0, 25).map((p) => {
               const c = getCompany(p.position);
@@ -1410,8 +1565,11 @@ export function buildPropertiesDropdownView(
                   ? ` · ${formatLevelStars(p.buildingLevel)}`
                   : "";
               return {
-                label: `#${c.position} ${c.name}`.slice(0, 100),
-                description: `(owned by ${target.name})${extra}`.slice(0, 100),
+                label: clipText(`#${c.position} ${c.name}`, SELECT_OPTION_LABEL_LIMIT),
+                description: clipText(
+                  `(owned by ${target.name})${extra}`,
+                  SELECT_OPTION_DESCRIPTION_LIMIT,
+                ),
                 value: String(p.position),
               };
             }),
@@ -1420,7 +1578,7 @@ export function buildPropertiesDropdownView(
     );
   }
 
-  return { embeds: [embed], components: rows };
+  return { allowedMentions: { users: [] }, embeds: [embed], components: rows };
 }
 
 /**
@@ -1438,6 +1596,7 @@ export function buildPropertyDeedMessageView(
   const prop = state.properties[position]!;
   const owner = prop.ownerId ? getPlayer(state, prop.ownerId) : undefined;
   const isOwner = prop.ownerId === playerId;
+  const rentAssumesRoll = company.group === "industry" && !state.lastRoll;
   const liveRent = prop.mortgaged
     ? 0
     : calculateRent(position, state.properties, state.lastRoll?.total ?? 7);
@@ -1456,13 +1615,16 @@ export function buildPropertyDeedMessageView(
     .setTitle(`🏢 ${company.name} (#${company.position}) — Full Deed Card`)
     .setImage(`attachment://deed-${company.id}.png`)
     .setDescription(
-      [
-        `**Sector:** ${group.name}`,
-        `**Owner:** ${owner ? owner.name : "Unowned"}`,
-        `**Status:** ${statusText}`,
-        `**Current Rent:** ${formatMoney(liveRent)}`,
-        `**Founded:** ${company.profile.founded} · **HQ:** ${company.profile.headquarters} · **Industry:** ${company.profile.sector}`,
-      ].join("\n"),
+      clipText(
+        [
+          `**Sector:** ${group.name}`,
+          `**Owner:** ${owner ? owner.name : "Unowned"}`,
+          `**Status:** ${statusText}`,
+          `**Current Rent${rentAssumesRoll ? " (assumes roll 7)" : ""}:** ${formatMoney(liveRent)}`,
+          `**Founded:** ${company.profile.founded} · **HQ:** ${company.profile.headquarters} · **Industry:** ${company.profile.sector}`,
+        ].join("\n"),
+        EMBED_DESCRIPTION_LIMIT,
+      ),
     )
     .addFields(
       { name: "Purchase Price", value: formatMoney(company.price), inline: true },
@@ -1506,7 +1668,7 @@ export function buildPropertyDeedMessageView(
   if (groupTips.length > 0) {
     embed.addFields({
       name: "💡 Tip",
-      value: groupTips[0]!.message,
+      value: clipText(groupTips[0]!.message, EMBED_FIELD_VALUE_LIMIT),
       inline: false,
     });
   }
@@ -1546,7 +1708,7 @@ export function buildPropertyDeedMessageView(
     components.push(buttons);
   }
 
-  return { embeds: [embed], components, files: [file] };
+  return { allowedMentions: { users: [] }, embeds: [embed], components, files: [file] };
 }
 
 /**
@@ -1568,11 +1730,12 @@ export function buildUpgradeMenuView(
   if (upgradable.length === 0) {
     lines.push("No properties can be upgraded right now.");
     return {
+      allowedMentions: { users: [] },
       embeds: [
         new EmbedBuilder()
           .setColor(0x64748b)
           .setTitle("⬆️ Upgrade Properties")
-          .setDescription(lines.join("\n")),
+          .setDescription(clipText(lines.join("\n"), EMBED_DESCRIPTION_LIMIT)),
       ],
       components: [],
     };
@@ -1586,18 +1749,24 @@ export function buildUpgradeMenuView(
         `• **${u.name}** (${PROPERTY_GROUPS[u.group].name}): ${formatLevelStars(u.currentLevel)} → ${formatLevelStars(u.nextLevel)} — **${formatMoney(u.cost)}**`,
     ),
   );
+  if (upgradable.length > 25) {
+    lines.push("", `_Showing first 25 of ${upgradable.length} upgradable companies._`);
+  }
 
   const embed = new EmbedBuilder()
     .setColor(0x10b981)
     .setTitle(`⬆️ Upgrade Properties (${upgradable.length} available)`)
-    .setDescription(lines.join("\n"));
+    .setDescription(clipText(lines.join("\n"), EMBED_DESCRIPTION_LIMIT));
 
   const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
   for (let i = 0; i < Math.min(upgradable.length, 25); i += 5) {
     const slice = upgradable.slice(i, i + 5);
     const row = new ActionRowBuilder<ButtonBuilder>();
     for (const u of slice) {
-      const label = `${u.name} ${formatLevelStars(u.currentLevel)} ($${u.cost.toLocaleString()})`.slice(0, 80);
+      const label = clipText(
+        `${u.name} ${formatLevelStars(u.currentLevel)} ($${u.cost.toLocaleString()})`,
+        BUTTON_LABEL_LIMIT,
+      );
       row.addComponents(
         new ButtonBuilder()
           .setCustomId(`mono:upg:do:${u.position}:${id}`)
@@ -1608,7 +1777,7 @@ export function buildUpgradeMenuView(
     rows.push(row);
   }
 
-  return { embeds: [embed], components: rows };
+  return { allowedMentions: { users: [] }, embeds: [embed], components: rows };
 }
 
 export type PortfolioActionMode = "build" | "mortgage" | "unmortgage";
@@ -1628,6 +1797,7 @@ export function buildMortgageMenuView(
 
   if (owned.length === 0) {
     return {
+      allowedMentions: { users: [] },
       embeds: [
         new EmbedBuilder()
           .setColor(0x64748b)
@@ -1646,20 +1816,23 @@ export function buildMortgageMenuView(
     .setColor(0xf59e0b)
     .setTitle("🏦 Mortgage Manager")
     .setDescription(
-      [
-        `Mortgage gives **50%** of listed price. Unmortgaging costs **60%** (50% + 10% fee).`,
-        `Unredeemed mortgages expire after **${state.rules.mortgageDurationRounds} rounds** and go to forced auction.`,
-        "",
-        `**Active Mortgages (${mortgaged.length}):**`,
-        mortgaged.length > 0
-          ? mortgaged
-              .map((p) => {
-                const c = getCompany(p.position);
-                return `• **${c.name}** — ${p.mortgageRoundsLeft ?? 0}r left · payoff **${formatMoney(getUnmortgageCost(c))}**`;
-              })
-              .join("\n")
-          : "_None_",
-      ].join("\n"),
+      clipText(
+        [
+          `Mortgage gives **50%** of listed price. Unmortgaging costs **60%** (50% + 10% fee).`,
+          `Unredeemed mortgages expire after **${state.rules.mortgageDurationRounds} rounds** and go to forced auction.`,
+          "",
+          `**Active Mortgages (${mortgaged.length}):**`,
+          mortgaged.length > 0
+            ? mortgaged
+                .map((p) => {
+                  const c = getCompany(p.position);
+                  return `• **${c.name}** — ${p.mortgageRoundsLeft ?? 0}r left · payoff **${formatMoney(getUnmortgageCost(c))}**`;
+                })
+                .join("\n")
+            : "_None_",
+        ].join("\n"),
+        EMBED_DESCRIPTION_LIMIT,
+      ),
     );
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -1675,7 +1848,7 @@ export function buildMortgageMenuView(
       .setDisabled(unmortgageable.length === 0),
   );
 
-  return { embeds: [embed], components: [row] };
+  return { allowedMentions: { users: [] }, embeds: [embed], components: [row] };
 }
 
 /**
@@ -1694,6 +1867,7 @@ export function buildManagePortfolioView(
 
   if (owned.length === 0) {
     return {
+      allowedMentions: { users: [] },
       embeds: [
         new EmbedBuilder()
           .setColor(0x64748b)
@@ -1724,11 +1898,14 @@ export function buildManagePortfolioView(
     .setColor(0x38bdf8)
     .setTitle("🏢 Build / Mortgage")
     .setDescription(
-      [
-        `💵 Cash: **${formatMoney(player?.cash ?? 0)}** — choose an action below to see eligible companies as buttons:`,
-        "",
-        ...lines,
-      ].join("\n"),
+      clipText(
+        [
+          `💵 Cash: **${formatMoney(player?.cash ?? 0)}** — choose an action below to see eligible companies as buttons:`,
+          "",
+          ...lines,
+        ].join("\n"),
+        EMBED_DESCRIPTION_LIMIT,
+      ),
     );
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -1749,7 +1926,7 @@ export function buildManagePortfolioView(
       .setDisabled(unmortgageable.length === 0),
   );
 
-  return { embeds: [embed], components: [row] };
+  return { allowedMentions: { users: [] }, embeds: [embed], components: [row] };
 }
 
 /**
@@ -1791,7 +1968,12 @@ export function buildPortfolioActionButtonsView(
         buttons.push(
           new ButtonBuilder()
             .setCustomId(`mono:mgr:do:build:${u.position}:${id}`)
-            .setLabel(`${u.name} ${formatLevelStars(u.currentLevel)} (-$${u.cost.toLocaleString()})`.slice(0, 80))
+            .setLabel(
+              clipText(
+                `${u.name} ${formatLevelStars(u.currentLevel)} (-$${u.cost.toLocaleString()})`,
+                BUTTON_LABEL_LIMIT,
+              ),
+            )
             .setStyle(ButtonStyle.Success),
         );
       }
@@ -1817,7 +1999,12 @@ export function buildPortfolioActionButtonsView(
         buttons.push(
           new ButtonBuilder()
             .setCustomId(`mono:mgr:do:mortgage:${m.position}:${id}`)
-            .setLabel(`${m.name} (+$${m.mortgageValue.toLocaleString()})`.slice(0, 80))
+            .setLabel(
+              clipText(
+                `${m.name} (+$${m.mortgageValue.toLocaleString()})`,
+                BUTTON_LABEL_LIMIT,
+              ),
+            )
             .setStyle(ButtonStyle.Danger),
         );
       }
@@ -1844,7 +2031,9 @@ export function buildPortfolioActionButtonsView(
         buttons.push(
           new ButtonBuilder()
             .setCustomId(`mono:mgr:do:unmortgage:${u.position}:${id}`)
-            .setLabel(`${u.name} (-$${u.cost.toLocaleString()})`.slice(0, 80))
+            .setLabel(
+              clipText(`${u.name} (-$${u.cost.toLocaleString()})`, BUTTON_LABEL_LIMIT),
+            )
             .setStyle(ButtonStyle.Primary)
             .setDisabled(!u.affordable),
         );
@@ -1869,7 +2058,13 @@ export function buildPortfolioActionButtonsView(
   );
 
   return {
-    embeds: [new EmbedBuilder().setColor(color).setTitle(title).setDescription(lines.join("\n"))],
+    allowedMentions: { users: [] },
+    embeds: [
+      new EmbedBuilder()
+        .setColor(color)
+        .setTitle(clipText(title, EMBED_TITLE_LIMIT))
+        .setDescription(clipText(lines.join("\n"), EMBED_DESCRIPTION_LIMIT)),
+    ],
     components: rows,
   };
 }
@@ -1880,7 +2075,19 @@ export function buildTradeBuilderView(
   draft: TradeDraft,
 ): RenderedMessage {
   const { state, id } = session;
-  const from = getPlayer(state, draft.fromPlayerId)!;
+  const from = getPlayer(state, draft.fromPlayerId);
+  if (!from) {
+    return {
+      allowedMentions: { users: [] },
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0xef4444)
+          .setTitle("❌ Trade Unavailable")
+          .setDescription("You must be an active player in this game to trade."),
+      ],
+      components: [],
+    };
+  }
   const others = state.players.filter((p) => !p.bankrupt && p.id !== from.id);
   const partner = draft.toPlayerId ? getPlayer(state, draft.toPlayerId) : undefined;
 
@@ -1888,42 +2095,49 @@ export function buildTradeBuilderView(
   const offerNames = draft.offer.properties.map((p) => getCompany(p).name).join(", ") || "none";
   const reqNames = draft.request.properties.map((p) => getCompany(p).name).join(", ") || "none";
 
-  const embed = new EmbedBuilder()
-    .setColor(balance.valid ? 0x10b981 : 0xf59e0b)
-    .setTitle("🤝 Trade Builder")
-    .setDescription(
-      [
-        `**Partner:** ${partner ? partner.name : "_Select a player below_"}`,
-        `**You offer:** ${formatMoney(draft.offer.cash)} + [${offerNames}] (Value: ${formatMoney(balance.offerValue)})`,
-        `**You request:** ${formatMoney(draft.request.cash)} + [${reqNames}] (Value: ${formatMoney(balance.requestValue)})`,
-        `**Fairness:** ${balance.valid ? "✅ Balanced" : `⚠️ ${balance.reason ?? "Unbalanced"}`}`,
-      ].join("\n"),
-    );
+  const descriptionLines = [
+    `**Partner:** ${partner ? partner.name : "_Select a player below_"}`,
+    `**You offer:** ${formatMoney(draft.offer.cash)} + [${offerNames}] (Value: ${formatMoney(balance.offerValue)})`,
+    `**You request:** ${formatMoney(draft.request.cash)} + [${reqNames}] (Value: ${formatMoney(balance.requestValue)})`,
+    `**Fairness:** ${balance.valid ? "✅ Balanced" : `⚠️ ${balance.reason ?? "Unbalanced"}`}`,
+  ];
 
   const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [];
 
   if (others.length > 0) {
+    const partnerOptions: APISelectMenuOption[] = others.map((p) => ({
+      label: clipText(p.name, SELECT_OPTION_LABEL_LIMIT),
+      description: clipText(`Cash: ${formatMoney(p.cash)}`, SELECT_OPTION_DESCRIPTION_LIMIT),
+      value: p.id,
+      default: p.id === draft.toPlayerId,
+    }));
     rows.push(
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()
           .setCustomId(`mono:tb:partner:${id}`)
-          .setPlaceholder(partner ? `Partner: ${partner.name}` : "Choose trade partner...")
-          .addOptions(
-            others.map((p) => ({
-              label: p.name,
-              description: `Cash: ${formatMoney(p.cash)}`,
-              value: p.id,
-              default: p.id === draft.toPlayerId,
-            })),
-          ),
+          .setPlaceholder(
+            clipText(partner ? `Partner: ${partner.name}` : "Choose trade partner...", 100),
+          )
+          .addOptions(partnerOptions),
       ),
     );
   }
 
-  const myProps = Object.values(state.properties)
-    .filter((p) => p.ownerId === from.id)
-    .slice(0, 25);
+  const myAllProps = Object.values(state.properties).filter((p) => p.ownerId === from.id);
+  const myProps = myAllProps.slice(0, 25);
   if (myProps.length > 0) {
+    const myOptions: APISelectMenuOption[] = myProps.map((p) => {
+      const c = getCompany(p.position);
+      return {
+        label: clipText(c.name, SELECT_OPTION_LABEL_LIMIT),
+        description: clipText(
+          `${formatMoney(c.price)}${p.mortgaged ? " (Mortgaged)" : ""}`,
+          SELECT_OPTION_DESCRIPTION_LIMIT,
+        ),
+        value: String(p.position),
+        default: draft.offer.properties.includes(p.position),
+      };
+    });
     rows.push(
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()
@@ -1931,48 +2145,56 @@ export function buildTradeBuilderView(
           .setPlaceholder("Select properties you offer")
           .setMinValues(0)
           .setMaxValues(myProps.length)
-          .addOptions(
-            myProps.map((p) => {
-              const c = getCompany(p.position);
-              return {
-                label: c.name,
-                description: `${formatMoney(c.price)}${p.mortgaged ? " (Mortgaged)" : ""}`,
-                value: String(p.position),
-                default: draft.offer.properties.includes(p.position),
-              };
-            }),
-          ),
+          .addOptions(myOptions),
       ),
     );
+    if (myAllProps.length > 25) {
+      descriptionLines.push(
+        `_Showing first 25 of ${myAllProps.length} properties you own in the offer list._`,
+      );
+    }
   }
 
   if (partner) {
-    const theirProps = Object.values(state.properties)
-      .filter((p) => p.ownerId === partner.id)
-      .slice(0, 25);
+    const theirAllProps = Object.values(state.properties).filter((p) => p.ownerId === partner.id);
+    const theirProps = theirAllProps.slice(0, 25);
     if (theirProps.length > 0) {
+      const theirOptions: APISelectMenuOption[] = theirProps.map((p) => {
+        const c = getCompany(p.position);
+        return {
+          label: clipText(c.name, SELECT_OPTION_LABEL_LIMIT),
+          description: clipText(
+            `${formatMoney(c.price)}${p.mortgaged ? " (Mortgaged)" : ""}`,
+            SELECT_OPTION_DESCRIPTION_LIMIT,
+          ),
+          value: String(p.position),
+          default: draft.request.properties.includes(p.position),
+        };
+      });
       rows.push(
         new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
           new StringSelectMenuBuilder()
             .setCustomId(`mono:tb:reqprops:${id}`)
-            .setPlaceholder(`Select properties from ${partner.name}`)
+            .setPlaceholder(
+              clipText(`Select properties from ${partner.name}`, 100),
+            )
             .setMinValues(0)
             .setMaxValues(theirProps.length)
-            .addOptions(
-              theirProps.map((p) => {
-                const c = getCompany(p.position);
-                return {
-                  label: c.name,
-                  description: `${formatMoney(c.price)}${p.mortgaged ? " (Mortgaged)" : ""}`,
-                  value: String(p.position),
-                  default: draft.request.properties.includes(p.position),
-                };
-              }),
-            ),
+            .addOptions(theirOptions),
         ),
       );
+      if (theirAllProps.length > 25) {
+        descriptionLines.push(
+          `_Showing first 25 of ${theirAllProps.length} properties ${partner.name} owns in the request list._`,
+        );
+      }
     }
   }
+
+  const embed = new EmbedBuilder()
+    .setColor(balance.valid ? 0x10b981 : 0xf59e0b)
+    .setTitle("🤝 Trade Builder")
+    .setDescription(clipText(descriptionLines.join("\n"), EMBED_DESCRIPTION_LIMIT));
 
   rows.push(
     new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -1988,7 +2210,7 @@ export function buildTradeBuilderView(
     ),
   );
 
-  return { embeds: [embed], components: rows.slice(0, 5) };
+  return { allowedMentions: { users: [] }, embeds: [embed], components: rows.slice(0, 5) };
 }
 
 /** Builds a company deed embed for `/monopoly company`. */
@@ -2061,8 +2283,8 @@ export function buildRentCalcEmbed(company: CompanySpace): EmbedBuilder {
     );
   } else if (company.group === "finance") {
     embed.setDescription(
-      [1, 2, 3, 4]
-        .map((n) => `• ${n} Finance owned: **${formatMoney(calculateRent(company.position, fakeProps(company.position, n), 7))}**`)
+      ([1, 2, 3, 4] as const)
+        .map((n) => `• ${n} Finance owned: **${formatMoney(FINANCE_RENT_BY_COUNT[n])}**`)
         .join("\n"),
     );
   } else {
@@ -2077,18 +2299,6 @@ export function buildRentCalcEmbed(company: CompanySpace): EmbedBuilder {
     );
   }
   return embed;
-}
-
-function fakeProps(position: number, count: number): GameState["properties"] {
-  const props: GameState["properties"] = {};
-  const financePositions = [5, 15, 25, 35];
-  financePositions.slice(0, count).forEach((pos) => {
-    props[pos] = { position: pos, ownerId: "calc", buildingLevel: 0, mortgaged: false, mortgageRoundsLeft: null };
-  });
-  if (!props[position]) {
-    props[position] = { position, ownerId: "calc", buildingLevel: 0, mortgaged: false, mortgageRoundsLeft: null };
-  }
-  return props;
 }
 
 /** Builds a crisp rules reference embed for `/monopoly rules`. */
@@ -2128,7 +2338,7 @@ export function buildRulesEmbed(topic: RuleTopicId = "overview"): EmbedBuilder {
     },
     modes: {
       title: "Game Modes",
-      body: "• **Classic** (2–5p, $15k, 75s turns)\n• **Speed** (2–5p, $17.5k, 45s turns, uneven build, Speed Die r8+)\n• **Showdown** (3p, $25k, pre-dealt board, unlimited build until sell, 75% sell-back, instant mortgage auction, +Field Destruction card)\n• **2v2** (4p, alternating seats, no teammate rent, unrestricted teammate trades, teammate inherits on bank debt)\n• **Custom** (12 configurable rules!)",
+      body: "• **Classic** (2–5p, $15k, 75s turns)\n• **Speed** (2–5p, $17.5k, 45s turns, uneven build, Speed Die r8+)\n• **Showdown** (3p, $25k, pre-dealt board, unlimited build until sell, 75% sell-back, instant mortgage auction, +Field Destruction card)\n• **2v2** (4p, alternating seats, no teammate rent, unrestricted teammate trades, teammate inherits on bank debt)\n• **Custom** (9 configurable table settings)",
     },
     "speed-die": {
       title: "Speed Die (Round 8+)",
@@ -2162,13 +2372,16 @@ export function buildProfileEmbed(profile: PlayerProfile, avatarUrl?: string | n
 
   const embed = new EmbedBuilder()
     .setColor(0x38bdf8)
-    .setTitle(`📊 ${profile.displayName}'s Profile`)
+    .setTitle(clipText(`📊 ${profile.displayName}'s Profile`, EMBED_TITLE_LIMIT))
     .setDescription(
-      [
-        `**Level ${lvl.level}** · **${profile.xp.toLocaleString()} XP** total`,
-        `\`${progressBar(lvl.progressPct)}\` **${lvl.currentLevelXp.toLocaleString()} / ${lvl.nextLevelXp.toLocaleString()} XP** (${lvl.progressPct}%)`,
-        `🏅 Achievements: **${unlockedCount}/${ACHIEVEMENTS.length}**`,
-      ].join("\n"),
+      clipText(
+        [
+          `**Level ${lvl.level}** · **${profile.xp.toLocaleString()} XP** total`,
+          `\`${progressBar(lvl.progressPct)}\` **${lvl.currentLevelXp.toLocaleString()} / ${lvl.nextLevelXp.toLocaleString()} XP** (${lvl.progressPct}%)`,
+          `🏅 Achievements: **${unlockedCount}/${ACHIEVEMENTS.length}**`,
+        ].join("\n"),
+        EMBED_DESCRIPTION_LIMIT,
+      ),
     )
     .addFields(
       {
@@ -2221,7 +2434,7 @@ export function buildAchievementsEmbed(profile: PlayerProfile): EmbedBuilder {
   const unlockedCount = Object.keys(profile.unlockedAchievements).length;
   const lines = ACHIEVEMENTS.map((ach) => {
     const unlockedAt = profile.unlockedAchievements[ach.id];
-    if (unlockedAt) {
+    if (unlockedAt !== undefined) {
       return `✅ ${ach.emoji} **${ach.name}** *(+${ach.xpBonus} XP)* — ${ach.description} · <t:${Math.floor(unlockedAt / 1000)}:d>`;
     }
     return `🔒 ${ach.emoji} **${ach.name}** *(+${ach.xpBonus} XP)* — ${ach.description}`;
@@ -2229,8 +2442,13 @@ export function buildAchievementsEmbed(profile: PlayerProfile): EmbedBuilder {
 
   return new EmbedBuilder()
     .setColor(0xf59e0b)
-    .setTitle(`🏅 ${profile.displayName}'s Achievements (${unlockedCount}/${ACHIEVEMENTS.length})`)
-    .setDescription(lines.join("\n"));
+    .setTitle(
+      clipText(
+        `🏅 ${profile.displayName}'s Achievements (${unlockedCount}/${ACHIEVEMENTS.length})`,
+        EMBED_TITLE_LIMIT,
+      ),
+    )
+    .setDescription(clipText(lines.join("\n"), EMBED_DESCRIPTION_LIMIT));
 }
 
 /** Builds the `/leaderboard` embed ranking players by XP, wins, or highest net worth. */
@@ -2263,7 +2481,7 @@ export function buildLeaderboardEmbed(
   return new EmbedBuilder()
     .setColor(0x10b981)
     .setTitle(`🏆 Leaderboard — ${label}`)
-    .setDescription(lines.join("\n"));
+    .setDescription(clipText(lines.join("\n"), EMBED_DESCRIPTION_LIMIT));
 }
 
 /** Builds the compact end-of-game XP & Achievements summary embed. */
@@ -2283,5 +2501,7 @@ export function buildGameRewardsEmbed(rewards: FinalizedPlayerReward[]): EmbedBu
   return new EmbedBuilder()
     .setColor(0x10b981)
     .setTitle("📊 XP & Achievements Earned")
-    .setDescription(lines.join("\n") || "No human players recorded.");
+    .setDescription(
+      clipText(lines.join("\n") || "No human players recorded.", EMBED_DESCRIPTION_LIMIT),
+    );
 }

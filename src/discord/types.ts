@@ -49,9 +49,9 @@ export interface ActiveGameSession {
   lastTimerEditAtMs: number;
   /** Serialization lock to prevent concurrent state mutations from rapid button clicks. */
   busy: boolean;
-  /** Monotonically incremented render counter. */
-  renderSeq: number;
-  /** Per-game human stat deltas tracked across every emitted event (immune to 200-event log cap). */
+  /** Set when the host/moderator stops the game; in-flight ticks/handlers must not post again. */
+  stopped?: boolean;
+  /** Per-game human stat deltas tracked across every emitted event (independent of the rolling event log). */
   statsTracker?: Map<string, PlayerGameStatsDelta>;
   /** Guards against recording end-of-game XP & achievements more than once. */
   statsRecorded?: boolean;

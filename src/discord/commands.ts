@@ -78,7 +78,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
 
   const themeCmd = new SlashCommandBuilder()
     .setName("mp-theme")
-    .setDescription("Switch this server's board theme (Moderators only)")
+    .setDescription("Switch this server's board theme (Manage Server or Admin)")
     .addStringOption((opt) =>
       opt
         .setName("style")
