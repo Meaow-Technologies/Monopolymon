@@ -135,7 +135,6 @@ npm run build             # Compile TypeScript to dist/
 npm test                  # Run Vitest suite (40 tests)
 npm run simulate          # Run 100 headless AI-vs-AI games across all core modes
 npm run generate:assets   # Regenerate Modern & Vintage PNG packs + previews
-npm run generate:pfp      # Regenerate assets/branding/bot-pfp.png
 npm run deploy:commands   # Deploy slash commands via Discord REST API
 npm start                 # Run dist/index.js
 ```
@@ -179,7 +178,7 @@ Monopolymon/
 │       ├── sessionManager.ts    # Game coordinator, bot loop, history-preserving routing
 │       └── config.ts / registerCommands.ts / types.ts / index.ts
 ├── assets/                      # Pre-generated Modern/Vintage packs, PFP & previews
-├── scripts/                     # simulate.ts, generate-assets.ts, generate-pfp.ts
+├── scripts/                     # simulate.ts, generate-assets.ts
 ├── tests/                       # Vitest unit & regression suite
 ├── docs/RULES.md                # Full rules specification
 ├── AGENTS.md                    # Instructions for AI coding agents

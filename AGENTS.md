@@ -74,7 +74,6 @@ Strict layer rules:
 | `npm test` | Run Vitest suite (`tests/*.test.ts`) |
 | `npm run simulate` | Run 100 headless AI-vs-AI games across all 4 core modes |
 | `npm run generate:assets` | Regenerate Modern & Vintage asset packs + preview PNGs |
-| `npm run generate:pfp` | Regenerate `assets/branding/bot-pfp.png` |
 | `npm run deploy:commands` | Register slash commands with Discord (uses `DISCORD_DEV_GUILD_ID` if set) |
 | `npm start` | Run the compiled bot (`node dist/index.js`) |
 
