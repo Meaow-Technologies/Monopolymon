@@ -73,6 +73,7 @@ import {
   buildLobbyView,
   buildManagePortfolioView,
   buildMortgageMenuView,
+  buildPortfolioActionButtonsView,
   buildPropertiesDropdownView,
   buildPropertyDeedMessageView,
   buildRentCalcEmbed,
@@ -83,6 +84,7 @@ import {
   buildUpgradeMenuView,
   formatAuctionTimerContent,
   formatTurnTimerContent,
+  type PortfolioActionMode,
   type RenderedMessage,
 } from "./views.js";
 
@@ -640,16 +642,52 @@ export class MonopolySessionManager {
       return;
     }
 
-    if (scope === "game" || scope === "auc" || scope === "casino" || scope === "bus" || scope === "debt" || scope === "trade" || scope === "tb" || scope === "prop" || scope === "upg") {
+    if (
+      scope === "game" ||
+      scope === "auc" ||
+      scope === "casino" ||
+      scope === "bus" ||
+      scope === "debt" ||
+      scope === "trade" ||
+      scope === "tb" ||
+      scope === "prop" ||
+      scope === "upg" ||
+      scope === "mgr"
+    ) {
       const sessionId = parts[parts.length - 1]!;
       const session = this.sessions.get(sessionId);
       if (!session) {
         await interaction.reply({ content: "This game has ended or expired.", flags: MessageFlags.Ephemeral });
         return;
       }
-      await this.withSessionLock(session, async () => {
+
+      const action = parts[2]!;
+      const isReadOnlyMenu =
+        (scope === "game" &&
+          (action === "props" ||
+            action === "props_all" ||
+            action === "manage" ||
+            action === "mortmenu" ||
+            action === "trade")) ||
+        (scope === "upg" && action === "open") ||
+        (scope === "mgr" && (action === "menu" || action === "back")) ||
+        (scope === "auc" && action === "custom") ||
+        (scope === "tb" && action === "cash");
+
+      if (isReadOnlyMenu) {
+        await this.handleSessionButton(interaction, session, scope, parts);
+        return;
+      }
+
+      const ran = await this.withSessionLock(session, async () => {
         await this.handleSessionButton(interaction, session, scope, parts);
       });
+      if (!ran && !interaction.replied && !interaction.deferred) {
+        await interaction.reply({
+          content: "⏳ Updating the board — please tap again in a second.",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
     }
   }
 
@@ -999,6 +1037,46 @@ export class MonopolySessionManager {
       if (action === "accept") res = acceptTrade(state, userId, tradeId, nowMs);
       else if (action === "decline") res = declineTrade(state, userId, tradeId, nowMs);
       else if (action === "cancel") res = cancelTrade(state, userId, tradeId, nowMs);
+    } else if (scope === "mgr") {
+      const action = parts[2]!;
+      if (action === "back") {
+        await interaction.update(buildManagePortfolioView(session, userId));
+        return;
+      }
+      if (action === "menu") {
+        const mode = parts[3] as PortfolioActionMode;
+        await interaction.update(buildPortfolioActionButtonsView(session, userId, mode));
+        return;
+      }
+      if (action === "do") {
+        const mode = parts[3] as PortfolioActionMode;
+        const pos = Number(parts[4]);
+        const comp = getCompany(pos);
+        let mgrRes: ActionResult;
+        let notice: string;
+        if (mode === "build") {
+          mgrRes = buildUpgrade(state, userId, pos, nowMs);
+          notice = `✅ Built on **${comp.name}** (${formatLevelStars(state.properties[pos]!.buildingLevel)})!`;
+        } else if (mode === "mortgage") {
+          mgrRes = mortgageProperty(state, userId, pos, nowMs);
+          notice = `✅ Mortgaged **${comp.name}** (+$${comp.mortgageValue.toLocaleString()})!`;
+        } else {
+          mgrRes = unmortgageProperty(state, userId, pos, nowMs);
+          notice = `✅ Unmortgaged **${comp.name}**!`;
+        }
+        if (!mgrRes.ok) {
+          await interaction.reply({ content: `⚠️ ${mgrRes.error}`, flags: MessageFlags.Ephemeral });
+          return;
+        }
+        await interaction.update(buildPortfolioActionButtonsView(session, userId, mode, notice));
+        if (state.phase.kind === "auction") {
+          await this.disableMessageButtons(session.channelId, session.messageId);
+          await this.sendFreshAuctionMessage(session);
+        } else {
+          await this.postInfoNotice(session, mgrRes.events);
+        }
+        return;
+      }
     } else if (scope === "upg") {
       const action = parts[2]!;
       if (action === "open") {
@@ -1121,7 +1199,23 @@ export class MonopolySessionManager {
       return;
     }
 
-    await this.withSessionLock(session, async () => {
+    const isReadOnlySelect = scope === "prop" && (action === "owner" || action === "select");
+    if (isReadOnlySelect) {
+      const userId = interaction.user.id;
+      if (action === "owner") {
+        const targetId = interaction.values[0]!;
+        await interaction.update(buildPropertiesDropdownView(session, userId, targetId));
+        return;
+      }
+      const pos = Number(interaction.values[0]);
+      await interaction.reply({
+        ...buildPropertyDeedMessageView(session, userId, pos),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const ran = await this.withSessionLock(session, async () => {
       const userId = interaction.user.id;
       const nowMs = Date.now();
 
@@ -1135,22 +1229,6 @@ export class MonopolySessionManager {
         await interaction.deferUpdate();
         await this.disableMessageButtons(session.channelId, session.messageId);
         await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
-        return;
-      }
-
-      if (scope === "prop" && action === "owner") {
-        const targetId = interaction.values[0]!;
-        await interaction.update(buildPropertiesDropdownView(session, userId, targetId));
-        return;
-      }
-
-      if (scope === "prop" && action === "select") {
-        const pos = Number(interaction.values[0]);
-        // Reply with a SEPARATE ephemeral deed card message containing image, rent table, mortgage & profile
-        await interaction.reply({
-          ...buildPropertyDeedMessageView(session, userId, pos),
-          flags: MessageFlags.Ephemeral,
-        });
         return;
       }
 
@@ -1213,6 +1291,12 @@ export class MonopolySessionManager {
         await interaction.update(buildTradeBuilderView(session, draft));
       }
     });
+    if (!ran && !interaction.replied && !interaction.deferred) {
+      await interaction.reply({
+        content: "⏳ Updating the board — please tap again in a second.",
+        flags: MessageFlags.Ephemeral,
+      });
+    }
   }
 
   private async handleModal(interaction: ModalSubmitInteraction): Promise<void> {
@@ -1256,7 +1340,7 @@ export class MonopolySessionManager {
       return;
     }
 
-    await this.withSessionLock(session, async () => {
+    const ran = await this.withSessionLock(session, async () => {
       if (action === "bid") {
         const raw = interaction.fields.getTextInputValue("amount").replace(/[$,\s]/g, "");
         const amount = Number(raw);
@@ -1283,6 +1367,12 @@ export class MonopolySessionManager {
         await interaction.reply({ ...buildTradeBuilderView(session, draft), flags: MessageFlags.Ephemeral });
       }
     });
+    if (!ran && !interaction.replied && !interaction.deferred) {
+      await interaction.reply({
+        content: "⏳ Updating the board — please tap again in a second.",
+        flags: MessageFlags.Ephemeral,
+      });
+    }
   }
 
   private async tick(): Promise<void> {
@@ -1330,11 +1420,12 @@ export class MonopolySessionManager {
     }
   }
 
-  private async withSessionLock(session: ActiveGameSession, fn: () => Promise<void>): Promise<void> {
-    if (session.busy) return;
+  private async withSessionLock(session: ActiveGameSession, fn: () => Promise<void>): Promise<boolean> {
+    if (session.busy) return false;
     session.busy = true;
     try {
       await fn();
+      return true;
     } finally {
       session.busy = false;
     }

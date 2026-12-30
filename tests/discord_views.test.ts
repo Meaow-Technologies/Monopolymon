@@ -6,7 +6,9 @@ import {
   buildCompanyEmbed,
   buildGameView,
   buildLobbyView,
+  buildManagePortfolioView,
   buildMortgageMenuView,
+  buildPortfolioActionButtonsView,
   buildPropertiesDropdownView,
   buildPropertyDeedMessageView,
   buildRentCalcEmbed,
@@ -19,6 +21,7 @@ import {
   formatTurnTimerContent,
   getCommandPayloads,
   isDeveloperUser,
+  MonopolySessionManager,
   type ActiveGameSession,
   type LobbyState,
 } from "../src/discord/index.js";
@@ -100,9 +103,18 @@ describe("Discord commands & permission checks", () => {
     const view = buildStatusView(session, "u1", 1000);
     expect(view.files).toHaveLength(1);
     expect(view.components).toHaveLength(1);
+    expect(view.allowedMentions).toEqual({ users: [] });
 
     const labels = view.components[0]!.toJSON().components.map((c) => ("label" in c ? c.label : ""));
-    expect(labels).toEqual(["Trade", "Properties", "Mortgage", "Build / Sell"]);
+    expect(labels).toEqual(["Trade", "Properties", "Mortgage", "Build / Mortgage"]);
+
+    // Spectators keep the Properties button enabled and default to All Properties view
+    const specView = buildStatusView(session, "spectator-1", 1000);
+    const specBtns = specView.components[0]!.toJSON().components;
+    const propsBtn = specBtns.find((c) => "custom_id" in c && c.custom_id === "mono:game:props:g-ui");
+    expect(propsBtn && "disabled" in propsBtn ? propsBtn.disabled : false).toBeFalsy();
+    const specProps = buildPropertiesDropdownView(session, "spectator-1");
+    expect(specProps.embeds[0]!.data.title).toContain("All Properties");
   });
 
   it("renders /properties dropdown and /mortgage dropdowns cleanly", () => {
@@ -132,7 +144,135 @@ describe("Discord commands & permission checks", () => {
 
     const mortView = buildMortgageMenuView(session, "u1");
     expect(mortView.embeds[0]!.data.title).toContain("Mortgage");
-    expect(mortView.components).toHaveLength(2); // mortgage dropdown + unmortgage dropdown
+    expect(mortView.components).toHaveLength(1);
+    const mortBtnLabels = mortView.components[0]!.toJSON().components.map((c) =>
+      "label" in c ? c.label : "",
+    );
+    expect(mortBtnLabels).toEqual(["Mortgage (1)", "Unmortgage (1)"]);
+  });
+
+  it("renders <@id> mentions for human players and plain names for bots", () => {
+    const state = createGame({
+      id: "g-ping",
+      mode: "classic",
+      players: [
+        { id: "u1", name: "Alice" },
+        { id: "bot-1", name: "Bot 1", isBot: true, botDifficulty: "normal" },
+      ],
+      nowMs: 1000,
+      rng: createSeededRng(10),
+    });
+    const session: ActiveGameSession = {
+      id: "g-ping",
+      guildId: "guild-1",
+      channelId: "chan-1",
+      messageId: "msg-1",
+      auctionMessageId: null,
+      hostId: "u1",
+      state,
+      themeId: "modern",
+      casinoPicks: new Map(),
+      tradeDrafts: new Map(),
+      lastBotStepAtMs: 0,
+      lastTimerEditAtMs: 0,
+      busy: false,
+      renderSeq: 0,
+    };
+
+    const view = buildGameView(session, 1000);
+    const desc = view.embeds[0]!.data.description ?? "";
+    expect(desc).toContain("<@u1>");
+    expect(desc).toContain("**Bot 1**");
+    expect(desc).not.toContain("<@bot-1>");
+    // Only the active turn's player is actually pinged in allowedMentions
+    expect(view.allowedMentions).toEqual({ users: ["u1"] });
+
+    const lobby: LobbyState = {
+      id: "l-ping",
+      guildId: "guild-1",
+      channelId: "chan-1",
+      messageId: null,
+      hostId: "u1",
+      mode: "classic",
+      customRules: {},
+      players: [
+        { id: "u1", name: "Alice" },
+        { id: "bot-1", name: "Bot 1", isBot: true, botDifficulty: "easy" },
+      ],
+      nextBotSeq: 2,
+      createdAtMs: 0,
+    };
+    const lobbyView = buildLobbyView(lobby, "modern");
+    expect(lobbyView.embeds[0]!.data.description).toContain("<@u1>");
+    expect(lobbyView.embeds[0]!.data.description).not.toContain("<@bot-1>");
+    expect(lobbyView.allowedMentions).toEqual({ users: [] });
+  });
+
+  it("renders button-based Build / Mortgage / Unmortgage hub and per-property button views", () => {
+    const session = makeSession("classic");
+    session.state.properties[1]!.ownerId = "u1"; // Lidl (full set with Walmart)
+    session.state.properties[3]!.ownerId = "u1"; // Walmart
+    session.state.properties[6]!.ownerId = "u1"; // Adidas (mortgaged)
+    session.state.properties[6]!.mortgaged = true;
+    session.state.properties[6]!.mortgageRoundsLeft = 4;
+
+    const hub = buildManagePortfolioView(session, "u1");
+    expect(hub.components).toHaveLength(1);
+    const hubLabels = hub.components[0]!.toJSON().components.map((c) => ("label" in c ? c.label : ""));
+    expect(hubLabels).toEqual(["Build (2)", "Mortgage (2)", "Unmortgage (1)"]);
+
+    const buildView = buildPortfolioActionButtonsView(session, "u1", "build");
+    expect(buildView.components.length).toBeLessThanOrEqual(5);
+    const buildIds = buildView.components.flatMap((r) =>
+      r.toJSON().components.map((c) => ("custom_id" in c ? c.custom_id : "")),
+    );
+    expect(buildIds).toContain("mono:mgr:do:build:1:g-ui");
+    expect(buildIds).toContain("mono:mgr:do:build:3:g-ui");
+    expect(buildIds).toContain("mono:mgr:back:g-ui");
+
+    const mortView = buildPortfolioActionButtonsView(session, "u1", "mortgage");
+    const mortIds = mortView.components.flatMap((r) =>
+      r.toJSON().components.map((c) => ("custom_id" in c ? c.custom_id : "")),
+    );
+    expect(mortIds).toContain("mono:mgr:do:mortgage:1:g-ui");
+    expect(mortIds).toContain("mono:mgr:do:mortgage:3:g-ui");
+
+    // Unaffordable unmortgage button is disabled
+    session.state.players[0]!.cash = 100;
+    const unmortView = buildPortfolioActionButtonsView(session, "u1", "unmortgage");
+    const unmortBtn = unmortView.components[0]!.toJSON().components[0]!;
+    expect("custom_id" in unmortBtn ? unmortBtn.custom_id : "").toBe("mono:mgr:do:unmortgage:6:g-ui");
+    expect("disabled" in unmortBtn ? unmortBtn.disabled : false).toBe(true);
+  });
+
+  it("responds to /status Properties button even while session.busy is true", async () => {
+    const session = makeSession("classic");
+    session.busy = true;
+    const manager = new MonopolySessionManager({} as never, { getThemeId: () => "modern" } as never);
+    (manager as unknown as { sessions: Map<string, ActiveGameSession> }).sessions.set(session.id, session);
+
+    let replyPayload: unknown = null;
+    const fakeInteraction = {
+      isAutocomplete: () => false,
+      isChatInputCommand: () => false,
+      isButton: () => true,
+      isStringSelectMenu: () => false,
+      isModalSubmit: () => false,
+      isRepliable: () => true,
+      replied: false,
+      deferred: false,
+      customId: `mono:game:props:${session.id}`,
+      user: { id: "u1" },
+      reply: async (payload: unknown) => {
+        replyPayload = payload;
+      },
+    };
+
+    await manager.handleInteraction(fakeInteraction as never);
+    expect(replyPayload).not.toBeNull();
+    expect((replyPayload as { embeds: Array<{ data: { title?: string } }> }).embeds[0]!.data.title).toContain(
+      "Your Properties",
+    );
   });
 
   it("shows Upgrade button with star-level buttons only when upgradable & surfaces set tips", () => {

@@ -1,4 +1,4 @@
-import { getCompany, groupHasMortgage, ownsFullGroup, PROPERTY_GROUPS } from "./board.js";
+import { getCompany, getUnmortgageCost, groupHasBuildings, groupHasMortgage, ownsFullGroup, PROPERTY_GROUPS } from "./board.js";
 import { returnJailCardToDiscard } from "./chance.js";
 import { applyRentTax, getActiveElapsedMinutes, getLiquidatableAssets, getRentTaxRate } from "./economy.js";
 import { emitEvent } from "./events.js";
@@ -490,4 +490,89 @@ export function getSetCompletionTips(
 export function formatLevelStars(level: number): string {
   const clamped = Math.max(0, Math.min(5, Math.floor(level)));
   return "★".repeat(clamped) + "☆".repeat(5 - clamped);
+}
+
+export interface MortgageablePropertyInfo {
+  position: number;
+  name: string;
+  group: PropertyGroupId;
+  mortgageValue: number;
+  price: number;
+}
+
+/**
+ * Returns every property owned by `playerId` that can legally be mortgaged right now.
+ * Mirrors the exact checks enforced by `mortgageProperty`.
+ */
+export function getMortgageableProperties(
+  state: GameState,
+  playerId: string,
+): MortgageablePropertyInfo[] {
+  if (state.paused || state.phase.kind === "game_over") return [];
+  const player = getPlayer(state, playerId);
+  if (!player || player.bankrupt) return [];
+
+  const allowedInDebt = state.phase.kind === "debt" && state.phase.debtorId === playerId;
+  const allowedOwnTurn =
+    getCurrentPlayer(state).id === playerId &&
+    (state.phase.kind === "pre_roll" || state.phase.kind === "jail_turn" || state.phase.kind === "post_roll");
+  if (!allowedInDebt && !allowedOwnTurn) return [];
+
+  const result: MortgageablePropertyInfo[] = [];
+  for (const prop of Object.values(state.properties)) {
+    if (prop.ownerId !== playerId || prop.mortgaged) continue;
+    const company = getCompany(prop.position);
+    if (company.buildCost !== null && groupHasBuildings(state.properties, company.group)) continue;
+    result.push({
+      position: prop.position,
+      name: company.name,
+      group: company.group,
+      mortgageValue: company.mortgageValue,
+      price: company.price,
+    });
+  }
+  return result.sort((a, b) => a.position - b.position);
+}
+
+export interface UnmortgageablePropertyInfo {
+  position: number;
+  name: string;
+  group: PropertyGroupId;
+  cost: number;
+  roundsLeft: number;
+  affordable: boolean;
+}
+
+/**
+ * Returns every mortgaged property owned by `playerId` that can be unmortgaged on their turn.
+ * Mirrors the exact checks enforced by `unmortgageProperty`, tagging whether cash covers the cost.
+ */
+export function getUnmortgageableProperties(
+  state: GameState,
+  playerId: string,
+): UnmortgageablePropertyInfo[] {
+  if (state.paused || state.phase.kind === "game_over") return [];
+  const player = getPlayer(state, playerId);
+  if (!player || player.bankrupt) return [];
+
+  const allowedOwnTurn =
+    getCurrentPlayer(state).id === playerId &&
+    (state.phase.kind === "pre_roll" || state.phase.kind === "jail_turn" || state.phase.kind === "post_roll");
+  if (!allowedOwnTurn) return [];
+
+  const result: UnmortgageablePropertyInfo[] = [];
+  for (const prop of Object.values(state.properties)) {
+    if (prop.ownerId !== playerId || !prop.mortgaged) continue;
+    const company = getCompany(prop.position);
+    const cost = getUnmortgageCost(company);
+    result.push({
+      position: prop.position,
+      name: company.name,
+      group: company.group,
+      cost,
+      roundsLeft: prop.mortgageRoundsLeft ?? 0,
+      affordable: player.cash >= cost,
+    });
+  }
+  return result.sort((a, b) => a.position - b.position);
 }
