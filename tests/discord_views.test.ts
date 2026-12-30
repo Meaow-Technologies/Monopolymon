@@ -6,15 +6,25 @@ import {
   buildLobbyView,
   buildMortgageMenuView,
   buildPropertiesDropdownView,
+  buildPropertyDeedMessageView,
   buildRentCalcEmbed,
   buildRulesEmbed,
   buildStatusView,
+  buildUpgradeMenuView,
   canManageServerTheme,
   getCommandPayloads,
   type ActiveGameSession,
   type LobbyState,
 } from "../src/discord/index.js";
-import { createGame, createSeededRng, declineProperty, getCompany } from "../src/engine/index.js";
+import {
+  createGame,
+  createSeededRng,
+  declineProperty,
+  getCompany,
+  getSetCompletionTips,
+  getUpgradableProperties,
+} from "../src/engine/index.js";
+import { renderDeedCardPng } from "../src/render/index.js";
 
 function makeSession(mode: "classic" | "speed" = "classic"): ActiveGameSession {
   const state = createGame({
@@ -84,13 +94,60 @@ describe("Discord commands & permission checks", () => {
     session.state.properties[3]!.mortgaged = true;
     session.state.properties[3]!.mortgageRoundsLeft = 5;
 
-    const propsView = buildPropertiesDropdownView(session, "u1", 1);
-    expect(propsView.embeds[0]!.data.title).toContain("Lidl");
-    expect(propsView.components).toHaveLength(2); // dropdown + action buttons
+    const propsView = buildPropertiesDropdownView(session, "u1");
+    expect(propsView.embeds[0]!.data.title).toContain("Your Properties");
+    expect(propsView.components).toHaveLength(1); // dropdown only; selection sends separate deed message!
+
+    const deedView = buildPropertyDeedMessageView(session, "u1", 1);
+    expect(deedView.files).toHaveLength(1);
+    expect(deedView.embeds[0]!.data.title).toContain("Lidl");
+    expect(deedView.embeds[0]!.data.image?.url).toContain("deed-lidl.png");
+    expect(deedView.components).toHaveLength(1);
 
     const mortView = buildMortgageMenuView(session, "u1");
     expect(mortView.embeds[0]!.data.title).toContain("Mortgage");
     expect(mortView.components).toHaveLength(2); // mortgage dropdown + unmortgage dropdown
+  });
+
+  it("shows Upgrade button with star-level buttons only when upgradable & surfaces set tips", () => {
+    const session = makeSession("classic");
+    // No monopolies yet -> no Upgrade button
+    expect(getUpgradableProperties(session.state, "u1")).toHaveLength(0);
+    let view = buildGameView(session, 1000);
+    const noUpgradeLabels = view.components.flatMap((r) =>
+      r.toJSON().components.map((c) => ("label" in c ? c.label : "")),
+    );
+    expect(noUpgradeLabels.some((l) => l?.startsWith("Upgrade"))).toBe(false);
+
+    // Give u1 Lidl (#1) only -> tip for Walmart (#3) appears!
+    session.state.properties[1]!.ownerId = "u1";
+    const tips = getSetCompletionTips(session.state, "u1");
+    expect(tips.some((t) => t.groupId === "supermarkets" && t.missingPosition === 3)).toBe(true);
+    view = buildGameView(session, 1000);
+    expect(view.embeds[0]!.data.fields?.some((f) => f.name.includes("Set Tips"))).toBe(true);
+
+    // Give u1 Walmart (#3) too -> Upgrade (2) button appears on turn!
+    session.state.properties[3]!.ownerId = "u1";
+    session.state.properties[1]!.buildingLevel = 0;
+    session.state.properties[3]!.buildingLevel = 0;
+    expect(getUpgradableProperties(session.state, "u1")).toHaveLength(2);
+
+    view = buildGameView(session, 1000);
+    const withUpgradeLabels = view.components.flatMap((r) =>
+      r.toJSON().components.map((c) => ("label" in c ? c.label : "")),
+    );
+    expect(withUpgradeLabels).toContain("Upgrade (2)");
+
+    const upgMenu = buildUpgradeMenuView(session, "u1");
+    const upgLabels = upgMenu.components[0]!.toJSON().components.map((c) =>
+      "label" in c ? c.label : "",
+    );
+    expect(upgLabels.some((l) => l?.includes("Lidl") && l?.includes("☆☆☆☆☆"))).toBe(true);
+    expect(upgLabels.some((l) => l?.includes("Walmart") && l?.includes("☆☆☆☆☆"))).toBe(true);
+
+    // Verify deed PNG magic header
+    const png = renderDeedCardPng("vintage", 39, session.state);
+    expect(png.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   });
 
   it("restricts /monopoly theme to ManageGuild or Administrator", () => {

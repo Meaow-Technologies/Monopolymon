@@ -1,4 +1,4 @@
-import { getCompany } from "./board.js";
+import { getCompany, groupHasMortgage, ownsFullGroup, PROPERTY_GROUPS } from "./board.js";
 import { returnJailCardToDiscard } from "./chance.js";
 import { applyRentTax, getActiveElapsedMinutes, getLiquidatableAssets, getRentTaxRate } from "./economy.js";
 import { emitEvent } from "./events.js";
@@ -8,6 +8,7 @@ import type {
   GameState,
   PlayerCreateInput,
   PlayerState,
+  PropertyGroupId,
 } from "./types.js";
 
 /** Deep-clones a GameState safely (pure JSON-compatible structure). */
@@ -371,4 +372,122 @@ export function chargePayment(
 export function companyLabel(position: number): string {
   const c = getCompany(position);
   return `${c.name} (#${c.position})`;
+}
+
+export interface UpgradablePropertyInfo {
+  position: number;
+  name: string;
+  group: PropertyGroupId;
+  currentLevel: 0 | 1 | 2 | 3 | 4;
+  nextLevel: 1 | 2 | 3 | 4 | 5;
+  cost: number;
+}
+
+/**
+ * Returns every property owned by `playerId` that can legally be upgraded right now
+ * (must be player's turn before rolling, full group owned, no mortgages in group,
+ * obeys even-building, one-build-per-group-per-turn, Showdown sell limit, and cash).
+ */
+export function getUpgradableProperties(
+  state: GameState,
+  playerId: string,
+): UpgradablePropertyInfo[] {
+  if (state.paused || state.phase.kind === "game_over") return [];
+  const current = getCurrentPlayer(state);
+  if (current.id !== playerId) return [];
+  if (state.phase.kind !== "pre_roll" && state.phase.kind !== "jail_turn") return [];
+
+  const result: UpgradablePropertyInfo[] = [];
+  const onePerTurn =
+    state.rules.oneBuildPerGroupPerTurn ||
+    (state.rules.mode === "showdown" && current.soldBuildingThisTurn);
+
+  for (const [groupIdStr, group] of Object.entries(PROPERTY_GROUPS)) {
+    const groupId = groupIdStr as PropertyGroupId;
+    if (!group.buildable || group.buildCost === null) continue;
+    if (!ownsFullGroup(state.properties, playerId, groupId)) continue;
+    if (groupHasMortgage(state.properties, groupId)) continue;
+    if (onePerTurn && current.builtGroupsThisTurn.includes(groupId)) continue;
+    if (current.cash < group.buildCost) continue;
+
+    const levels = group.positions.map((pos) => state.properties[pos]!.buildingLevel);
+    const minLevel = Math.min(...levels);
+
+    for (const pos of group.positions) {
+      const prop = state.properties[pos]!;
+      if (prop.buildingLevel >= 5) continue;
+      if (state.rules.buildEvenly && prop.buildingLevel > minLevel) continue;
+      const company = getCompany(pos);
+      result.push({
+        position: pos,
+        name: company.name,
+        group: groupId,
+        currentLevel: prop.buildingLevel as 0 | 1 | 2 | 3 | 4,
+        nextLevel: (prop.buildingLevel + 1) as 1 | 2 | 3 | 4 | 5,
+        cost: group.buildCost,
+      });
+    }
+  }
+
+  return result.sort((a, b) => a.position - b.position);
+}
+
+export interface SetCompletionTip {
+  groupId: PropertyGroupId;
+  groupName: string;
+  ownedCount: number;
+  totalCount: number;
+  missingPosition: number;
+  missingName: string;
+  missingOwnerId: string | null;
+  missingOwnerName: string | null;
+  message: string;
+}
+
+/**
+ * Returns helpful tips whenever `playerId` is exactly 1 company away from completing
+ * a color group, Finance set, or Industry set.
+ */
+export function getSetCompletionTips(
+  state: GameState,
+  playerId: string,
+): SetCompletionTip[] {
+  const tips: SetCompletionTip[] = [];
+
+  for (const [groupIdStr, group] of Object.entries(PROPERTY_GROUPS)) {
+    const groupId = groupIdStr as PropertyGroupId;
+    const missing = group.positions.filter((pos) => state.properties[pos]?.ownerId !== playerId);
+    if (missing.length !== 1) continue;
+
+    const missingPos = missing[0]!;
+    const missingCompany = getCompany(missingPos);
+    const missingOwnerId = state.properties[missingPos]?.ownerId ?? null;
+    const missingOwner = missingOwnerId ? getPlayer(state, missingOwnerId) : undefined;
+    const ownedCount = group.positions.length - 1;
+
+    const actionHint =
+      missingOwner && !missingOwner.bankrupt
+        ? `owned by **${missingOwner.name}** — try proposing a trade!`
+        : `still **unowned** ($${missingCompany.price.toLocaleString()}) — watch for it!`;
+
+    tips.push({
+      groupId,
+      groupName: group.name,
+      ownedCount,
+      totalCount: group.positions.length,
+      missingPosition: missingPos,
+      missingName: missingCompany.name,
+      missingOwnerId,
+      missingOwnerName: missingOwner?.name ?? null,
+      message: `**${group.name}** (${ownedCount}/${group.positions.length}): need **${missingCompany.name} (#${missingPos})**, ${actionHint}`,
+    });
+  }
+
+  return tips;
+}
+
+/** Formats a building level (0-5) as crisp star symbols. */
+export function formatLevelStars(level: number): string {
+  const clamped = Math.max(0, Math.min(5, Math.floor(level)));
+  return "★".repeat(clamped) + "☆".repeat(5 - clamped);
 }

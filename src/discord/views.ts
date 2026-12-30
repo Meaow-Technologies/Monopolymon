@@ -15,6 +15,7 @@ import {
   createRulesConfig,
   evaluateTradeBalance,
   FINANCE_RENT_BY_COUNT,
+  formatLevelStars,
   formatRulesSummary,
   getActiveElapsedMinutes,
   getAuctionOpeningBid,
@@ -23,7 +24,9 @@ import {
   getNetWorth,
   getPlayer,
   getRentTaxRate,
+  getSetCompletionTips,
   getUnmortgageCost,
+  getUpgradableProperties,
   INDUSTRY_MULTIPLIER_BOTH,
   INDUSTRY_MULTIPLIER_ONE,
   isSalaryActive,
@@ -31,7 +34,7 @@ import {
   type CompanySpace,
   type GameState,
 } from "../engine/index.js";
-import { getBoardTheme, renderBoardPng, type BoardThemeId } from "../render/index.js";
+import { getBoardTheme, renderBoardPng, renderDeedCardPng, type BoardThemeId } from "../render/index.js";
 import type { RuleTopicId } from "./commands.js";
 import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 
@@ -283,6 +286,22 @@ export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): R
 
   addPhaseField(embed, state);
 
+  // Set-completion tips for the active player when 1 company away from a monopoly/set
+  if (state.phase.kind !== "game_over") {
+    const tips = getSetCompletionTips(state, currentPlayer.id);
+    if (tips.length > 0) {
+      embed.addFields({
+        name: `💡 Set Tips for ${currentPlayer.name}`,
+        value: tips
+          .slice(0, 3)
+          .map((t) => `• ${t.message}`)
+          .join("\n")
+          .slice(0, 1024),
+        inline: false,
+      });
+    }
+  }
+
   if (recentEvents) {
     embed.addFields({
       name: "Recent Events",
@@ -444,7 +463,8 @@ function buildActionRows(
   const current = getCurrentPlayer(state);
 
   switch (state.phase.kind) {
-    case "pre_roll":
+    case "pre_roll": {
+      const upgradable = getUpgradableProperties(state, current.id);
       rows.push(
         new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
@@ -469,9 +489,21 @@ function buildActionRows(
             .setStyle(ButtonStyle.Danger),
         ),
       );
+      if (upgradable.length > 0) {
+        rows.push(
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`mono:upg:open:${id}`)
+              .setLabel(`Upgrade (${upgradable.length})`)
+              .setStyle(ButtonStyle.Success),
+          ),
+        );
+      }
       break;
+    }
 
     case "jail_turn": {
+      const upgradable = getUpgradableProperties(state, current.id);
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(`mono:game:roll:${id}`)
@@ -501,6 +533,16 @@ function buildActionRows(
           .setStyle(ButtonStyle.Secondary),
       );
       rows.push(row);
+      if (upgradable.length > 0) {
+        rows.push(
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`mono:upg:open:${id}`)
+              .setLabel(`Upgrade (${upgradable.length})`)
+              .setStyle(ButtonStyle.Success),
+          ),
+        );
+      }
       break;
     }
 
@@ -733,6 +775,25 @@ export function buildStatusView(
   const full = buildGameView(session, nowMs);
   const viewer = getPlayer(session.state, viewerId);
   const embed = full.embeds[0]!;
+  // Replace active-player tips with personalized viewer tips on /status
+  const filteredFields = (embed.data.fields ?? []).filter(
+    (f) => !f.name.startsWith("💡 Set Tips"),
+  );
+  if (viewer && !viewer.bankrupt && session.state.phase.kind !== "game_over") {
+    const viewerTips = getSetCompletionTips(session.state, viewer.id);
+    if (viewerTips.length > 0) {
+      filteredFields.push({
+        name: "💡 Your Set Tips",
+        value: viewerTips
+          .slice(0, 3)
+          .map((t) => `• ${t.message}`)
+          .join("\n")
+          .slice(0, 1024),
+        inline: false,
+      });
+    }
+  }
+  embed.setFields(filteredFields);
   if (viewer) {
     embed.setFooter({
       text: `Private view for ${viewer.name} · Cash: ${formatMoney(viewer.cash)} · Use the buttons below for private menus`,
@@ -773,13 +834,12 @@ export function buildStatusView(
 }
 
 /**
- * Builds the ephemeral `/properties` view showing owned properties in a dropdown menu,
- * plus live deed details and quick Build / Sell / Mortgage / Unmortgage buttons for the selected property.
+ * Builds the ephemeral `/properties` dropdown selector.
+ * Selecting a company replies with a SEPARATE full deed card message (`buildPropertyDeedMessageView`).
  */
 export function buildPropertiesDropdownView(
   session: ActiveGameSession,
   playerId: string,
-  selectedPosition?: number,
 ): RenderedMessage {
   const { state, id } = session;
   const owned = Object.values(state.properties)
@@ -798,41 +858,40 @@ export function buildPropertiesDropdownView(
     };
   }
 
-  const activeProp =
-    (selectedPosition !== undefined
-      ? owned.find((p) => p.position === selectedPosition)
-      : undefined) ?? owned[0]!;
-  const company = getCompany(activeProp.position);
-  const group = PROPERTY_GROUPS[company.group];
-  const liveRent = activeProp.mortgaged
-    ? 0
-    : calculateRent(company.position, state.properties, state.lastRoll?.total ?? 7);
-
-  const statusText = activeProp.mortgaged
-    ? `⚠️ Mortgaged (${activeProp.mortgageRoundsLeft ?? 0}r left · unmortgage ${formatMoney(getUnmortgageCost(company))})`
-    : activeProp.buildingLevel === 5
-      ? "🏆 Corporation (Lv 5)"
-      : activeProp.buildingLevel > 0
-        ? `🏠 ${activeProp.buildingLevel} branch(es)`
-        : "Bare lot";
+  const tips = getSetCompletionTips(state, playerId);
+  const listLines = owned.map((p) => {
+    const c = getCompany(p.position);
+    const badge = p.mortgaged
+      ? `M:${p.mortgageRoundsLeft ?? 0}r`
+      : c.buildCost !== null
+        ? formatLevelStars(p.buildingLevel)
+        : PROPERTY_GROUPS[c.group].name;
+    return `• **#${c.position} ${c.name}** — ${badge}`;
+  });
 
   const embed = new EmbedBuilder()
-    .setColor(parseHexColor(group.hexColor))
-    .setTitle(`🏢 Your Properties (${owned.length}) — ${company.name} (#${company.position})`)
+    .setColor(0x38bdf8)
+    .setTitle(`🏢 Your Properties (${owned.length})`)
     .setDescription(
       [
-        `**Sector:** ${group.name}`,
-        `**Status:** ${statusText}`,
-        `**Value:** ${formatMoney(company.price)} · **Current Rent:** ${formatMoney(liveRent)}`,
-        company.buildCost !== null ? `**Build Cost:** ${formatMoney(company.buildCost)} / level` : "**Non-buildable group**",
-        `**Mortgage Value:** ${formatMoney(company.mortgageValue)} · **Unmortgage (60%):** ${formatMoney(getUnmortgageCost(company))}`,
+        "Pick a company from the dropdown below to open its full **deed card image, rent table & controls** in a separate message.",
+        "",
+        ...listLines,
       ].join("\n"),
     );
+
+  if (tips.length > 0) {
+    embed.addFields({
+      name: "💡 Set Completion Tips",
+      value: tips.slice(0, 3).map((t) => `• ${t.message}`).join("\n"),
+      inline: false,
+    });
+  }
 
   const dropdown = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
     new StringSelectMenuBuilder()
       .setCustomId(`mono:prop:select:${id}`)
-      .setPlaceholder("Choose a company to inspect...")
+      .setPlaceholder("Select a property to view its full deed card...")
       .addOptions(
         owned.slice(0, 25).map((p) => {
           const c = getCompany(p.position);
@@ -840,50 +899,204 @@ export function buildPropertiesDropdownView(
             label: `#${c.position} ${c.name}`,
             description: p.mortgaged
               ? `Mortgaged (${p.mortgageRoundsLeft ?? 0}r left)`
-              : p.buildingLevel === 5
-                ? "Corporation (Lv 5)"
-                : p.buildingLevel > 0
-                  ? `${p.buildingLevel} branch(es)`
-                  : PROPERTY_GROUPS[c.group].name,
+              : c.buildCost !== null
+                ? `${formatLevelStars(p.buildingLevel)} · ${PROPERTY_GROUPS[c.group].name}`
+                : PROPERTY_GROUPS[c.group].name,
             value: String(p.position),
-            default: p.position === activeProp.position,
           };
         }),
       ),
   );
 
-  const buttons = new ActionRowBuilder<ButtonBuilder>();
-  if (company.buildCost !== null) {
-    buttons.addComponents(
-      new ButtonBuilder()
-        .setCustomId(`mono:prop:build:${company.position}:${id}`)
-        .setLabel("Build")
-        .setStyle(ButtonStyle.Success)
-        .setDisabled(activeProp.mortgaged || activeProp.buildingLevel >= 5),
-      new ButtonBuilder()
-        .setCustomId(`mono:prop:sell:${company.position}:${id}`)
-        .setLabel("Sell Building")
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(activeProp.buildingLevel === 0),
+  return { embeds: [embed], components: [dropdown] };
+}
+
+/**
+ * Builds the SEPARATE detailed deed card message shown after selecting a property in `/properties`.
+ * Includes a freshly rendered PNG deed card image, full rent table, mortgage details, profile, and action buttons.
+ */
+export function buildPropertyDeedMessageView(
+  session: ActiveGameSession,
+  playerId: string,
+  position: number,
+): RenderedMessage {
+  const { state, id, themeId } = session;
+  const company = getCompany(position);
+  const group = PROPERTY_GROUPS[company.group];
+  const prop = state.properties[position]!;
+  const owner = prop.ownerId ? getPlayer(state, prop.ownerId) : undefined;
+  const isOwner = prop.ownerId === playerId;
+  const liveRent = prop.mortgaged
+    ? 0
+    : calculateRent(position, state.properties, state.lastRoll?.total ?? 7);
+
+  const deedBuffer = renderDeedCardPng(themeId, position, state);
+  const file = new AttachmentBuilder(deedBuffer, { name: `deed-${company.id}.png` });
+
+  const statusText = prop.mortgaged
+    ? `⚠️ Mortgaged (${prop.mortgageRoundsLeft ?? 0} round(s) left before forced auction)`
+    : company.buildCost !== null
+      ? `${formatLevelStars(prop.buildingLevel)} ${prop.buildingLevel === 5 ? "(Corporation)" : prop.buildingLevel > 0 ? `(${prop.buildingLevel} branch${prop.buildingLevel === 1 ? "" : "es"})` : "(Bare lot)"}`
+      : "Non-buildable sector";
+
+  const embed = new EmbedBuilder()
+    .setColor(parseHexColor(group.hexColor))
+    .setTitle(`🏢 ${company.name} (#${company.position}) — Full Deed Card`)
+    .setImage(`attachment://deed-${company.id}.png`)
+    .setDescription(
+      [
+        `**Sector:** ${group.name}`,
+        `**Owner:** ${owner ? owner.name : "Unowned"}`,
+        `**Status:** ${statusText}`,
+        `**Current Rent:** ${formatMoney(liveRent)}`,
+        `**Founded:** ${company.profile.founded} · **HQ:** ${company.profile.headquarters} · **Industry:** ${company.profile.sector}`,
+      ].join("\n"),
+    )
+    .addFields(
+      { name: "Purchase Price", value: formatMoney(company.price), inline: true },
+      { name: "Mortgage (50%)", value: formatMoney(company.mortgageValue), inline: true },
+      { name: "Unmortgage (60%)", value: formatMoney(getUnmortgageCost(company)), inline: true },
     );
-  }
-  if (activeProp.mortgaged) {
-    buttons.addComponents(
-      new ButtonBuilder()
-        .setCustomId(`mono:prop:unmort:${company.position}:${id}`)
-        .setLabel(`Unmortgage (${formatMoney(getUnmortgageCost(company))})`)
-        .setStyle(ButtonStyle.Primary),
+
+  if (company.rentTable && company.buildCost !== null) {
+    const t = company.rentTable;
+    embed.addFields(
+      { name: "Build Cost", value: `${formatMoney(company.buildCost)} / level`, inline: true },
+      { name: "Opening Auction (10%)", value: formatMoney(getAuctionOpeningBid(company.price, state.rules)), inline: true },
+      {
+        name: "Full Rent Table",
+        value: [
+          `• Bare: **${formatMoney(t[0])}** · Full Set (2×): **${formatMoney(t[0] * 2)}**`,
+          `• ★☆☆☆☆ (1 branch): **${formatMoney(t[1])}**`,
+          `• ★★☆☆☆ (2 branches): **${formatMoney(t[2])}**`,
+          `• ★★★☆☆ (3 branches): **${formatMoney(t[3])}**`,
+          `• ★★★★☆ (4 branches): **${formatMoney(t[4])}**`,
+          `• ★★★★★ (Corporation): **${formatMoney(t[5])}**`,
+        ].join("\n"),
+        inline: false,
+      },
     );
+  } else if (company.group === "finance") {
+    embed.addFields({
+      name: "Full Rent Table (unmortgaged Finance owned)",
+      value: `1: **${formatMoney(FINANCE_RENT_BY_COUNT[1])}** · 2: **${formatMoney(FINANCE_RENT_BY_COUNT[2])}** · 3: **${formatMoney(FINANCE_RENT_BY_COUNT[3])}** · 4: **${formatMoney(FINANCE_RENT_BY_COUNT[4])}**`,
+      inline: false,
+    });
   } else {
-    buttons.addComponents(
-      new ButtonBuilder()
-        .setCustomId(`mono:prop:mort:${company.position}:${id}`)
-        .setLabel(`Mortgage (+${formatMoney(company.mortgageValue)})`)
-        .setStyle(ButtonStyle.Danger),
-    );
+    embed.addFields({
+      name: "Full Rent Table (dice multiplier)",
+      value: `1 unmortgaged: **${INDUSTRY_MULTIPLIER_ONE}× dice** · Both unmortgaged: **${INDUSTRY_MULTIPLIER_BOTH}× dice**`,
+      inline: false,
+    });
   }
 
-  return { embeds: [embed], components: [dropdown, buttons] };
+  const groupTips = getSetCompletionTips(state, playerId).filter((t) => t.groupId === company.group);
+  if (groupTips.length > 0) {
+    embed.addFields({
+      name: "💡 Tip",
+      value: groupTips[0]!.message,
+      inline: false,
+    });
+  }
+
+  const components: Array<ActionRowBuilder<ButtonBuilder>> = [];
+  if (isOwner) {
+    const buttons = new ActionRowBuilder<ButtonBuilder>();
+    if (company.buildCost !== null) {
+      buttons.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:prop:build:${company.position}:${id}`)
+          .setLabel(`Build (${formatMoney(company.buildCost)})`)
+          .setStyle(ButtonStyle.Success)
+          .setDisabled(prop.mortgaged || prop.buildingLevel >= 5),
+        new ButtonBuilder()
+          .setCustomId(`mono:prop:sell:${company.position}:${id}`)
+          .setLabel("Sell Building")
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(prop.buildingLevel === 0),
+      );
+    }
+    if (prop.mortgaged) {
+      buttons.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:prop:unmort:${company.position}:${id}`)
+          .setLabel(`Unmortgage (-${formatMoney(getUnmortgageCost(company))})`)
+          .setStyle(ButtonStyle.Primary),
+      );
+    } else {
+      buttons.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:prop:mort:${company.position}:${id}`)
+          .setLabel(`Mortgage (+${formatMoney(company.mortgageValue)})`)
+          .setStyle(ButtonStyle.Danger),
+      );
+    }
+    components.push(buttons);
+  }
+
+  return { embeds: [embed], components, files: [file] };
+}
+
+/**
+ * Builds the ephemeral Upgrade menu showing one button per currently upgradable property
+ * with its star level. Clicking any button immediately upgrades that property.
+ */
+export function buildUpgradeMenuView(
+  session: ActiveGameSession,
+  playerId: string,
+  notice?: string,
+): RenderedMessage {
+  const { state, id } = session;
+  const upgradable = getUpgradableProperties(state, playerId);
+  const player = getPlayer(state, playerId);
+
+  const lines: string[] = [];
+  if (notice) lines.push(notice, "");
+
+  if (upgradable.length === 0) {
+    lines.push("No properties can be upgraded right now.");
+    return {
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0x64748b)
+          .setTitle("⬆️ Upgrade Properties")
+          .setDescription(lines.join("\n")),
+      ],
+      components: [],
+    };
+  }
+
+  lines.push(
+    `Cash available: **${formatMoney(player?.cash ?? 0)}** — click a company below to upgrade immediately!`,
+    "",
+    ...upgradable.map(
+      (u) =>
+        `• **${u.name}** (${PROPERTY_GROUPS[u.group].name}): ${formatLevelStars(u.currentLevel)} → ${formatLevelStars(u.nextLevel)} — **${formatMoney(u.cost)}**`,
+    ),
+  );
+
+  const embed = new EmbedBuilder()
+    .setColor(0x10b981)
+    .setTitle(`⬆️ Upgrade Properties (${upgradable.length} available)`)
+    .setDescription(lines.join("\n"));
+
+  const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
+  for (let i = 0; i < Math.min(upgradable.length, 25); i += 5) {
+    const slice = upgradable.slice(i, i + 5);
+    const row = new ActionRowBuilder<ButtonBuilder>();
+    for (const u of slice) {
+      const label = `${u.name} ${formatLevelStars(u.currentLevel)} ($${u.cost.toLocaleString()})`.slice(0, 80);
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:upg:do:${u.position}:${id}`)
+          .setLabel(label)
+          .setStyle(ButtonStyle.Success),
+      );
+    }
+    rows.push(row);
+  }
+
+  return { embeds: [embed], components: rows };
 }
 
 /**

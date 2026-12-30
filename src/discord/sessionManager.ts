@@ -31,6 +31,8 @@ import {
   declineTrade,
   endTurn,
   findCompany,
+  formatLevelStars,
+  getCompany,
   handleTimeout,
   mortgageProperty,
   passAuction,
@@ -63,10 +65,12 @@ import {
   buildManagePortfolioView,
   buildMortgageMenuView,
   buildPropertiesDropdownView,
+  buildPropertyDeedMessageView,
   buildRentCalcEmbed,
   buildRulesEmbed,
   buildStatusView,
   buildTradeBuilderView,
+  buildUpgradeMenuView,
 } from "./views.js";
 
 const BOT_STEP_INTERVAL_MS = 1200;
@@ -498,7 +502,7 @@ export class MonopolySessionManager {
       return;
     }
 
-    if (scope === "game" || scope === "auc" || scope === "casino" || scope === "bus" || scope === "debt" || scope === "trade" || scope === "tb" || scope === "prop") {
+    if (scope === "game" || scope === "auc" || scope === "casino" || scope === "bus" || scope === "debt" || scope === "trade" || scope === "tb" || scope === "prop" || scope === "upg") {
       const sessionId = parts[parts.length - 1]!;
       const session = this.sessions.get(sessionId);
       if (!session) {
@@ -844,6 +848,34 @@ export class MonopolySessionManager {
       if (action === "accept") res = acceptTrade(state, userId, tradeId, nowMs);
       else if (action === "decline") res = declineTrade(state, userId, tradeId, nowMs);
       else if (action === "cancel") res = cancelTrade(state, userId, tradeId, nowMs);
+    } else if (scope === "upg") {
+      const action = parts[2]!;
+      if (action === "open") {
+        await interaction.reply({
+          ...buildUpgradeMenuView(session, userId),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (action === "do") {
+        const pos = Number(parts[3]);
+        const upgRes = buildUpgrade(state, userId, pos, nowMs);
+        if (!upgRes.ok) {
+          await interaction.reply({ content: `⚠️ ${upgRes.error}`, flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const comp = getCompany(pos);
+        const newLvl = state.properties[pos]!.buildingLevel;
+        await interaction.update(
+          buildUpgradeMenuView(
+            session,
+            userId,
+            `✅ Upgraded **${comp.name}** to ${formatLevelStars(newLvl)}!`,
+          ),
+        );
+        await this.updateGameMessage(session);
+        return;
+      }
     } else if (scope === "prop") {
       const action = parts[2]!;
       const pos = Number(parts[3]);
@@ -857,7 +889,7 @@ export class MonopolySessionManager {
         await interaction.reply({ content: `⚠️ ${propRes.error}`, flags: MessageFlags.Ephemeral });
         return;
       }
-      await interaction.update(buildPropertiesDropdownView(session, userId, pos));
+      await interaction.update(buildPropertyDeedMessageView(session, userId, pos));
       await this.updateGameMessage(session);
       return;
     } else if (scope === "tb") {
@@ -950,7 +982,11 @@ export class MonopolySessionManager {
 
       if (scope === "prop" && action === "select") {
         const pos = Number(interaction.values[0]);
-        await interaction.update(buildPropertiesDropdownView(session, userId, pos));
+        // Reply with a SEPARATE ephemeral deed card message containing image, rent table, mortgage & profile
+        await interaction.reply({
+          ...buildPropertyDeedMessageView(session, userId, pos),
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
 

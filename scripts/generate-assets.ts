@@ -23,6 +23,7 @@ import {
   ensureFontsRegistered,
   getBoardTheme,
   renderBoardPng,
+  renderDeedCardPng,
   type BoardTheme,
 } from "../dist/render/index.js";
 
@@ -164,3 +165,8 @@ for (const themeId of BOARD_THEME_IDS) {
   writeFileSync(join(previewDir, `${themeId}-showcase.png`), renderBoardPng(theme, showcase, 32 * 60_000));
   console.log(`Generated ${theme.displayName} live showcase -> ${previewDir}/${themeId}-showcase.png`);
 }
+
+writeFileSync(join(previewDir, "deed-modern-tiktok.png"), renderDeedCardPng("modern", 18, showcase));
+writeFileSync(join(previewDir, "deed-vintage-microsoft.png"), renderDeedCardPng("vintage", 39, showcase));
+writeFileSync(join(previewDir, "deed-modern-walmart-mortgaged.png"), renderDeedCardPng("modern", 3, showcase));
+console.log("Generated sample deed card previews -> assets/previews/deed-*.png");
