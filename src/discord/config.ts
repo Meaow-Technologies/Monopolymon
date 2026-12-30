@@ -6,6 +6,7 @@ export interface BotConfig {
   discordToken: string;
   discordClientId: string;
   devGuildId: string | null;
+  devUserId: string | null;
   defaultBoardTheme: BoardThemeId;
   themeStorePath: string;
   logLevel: "debug" | "info" | "warn" | "error";
@@ -43,6 +44,7 @@ export function loadBotConfig(options?: { requireToken?: boolean }): BotConfig {
   const discordToken = (process.env["DISCORD_TOKEN"] ?? "").trim();
   const discordClientId = (process.env["DISCORD_CLIENT_ID"] ?? "").trim();
   const devGuildIdRaw = (process.env["DISCORD_DEV_GUILD_ID"] ?? "").trim();
+  const devUserIdRaw = (process.env["DISCORD_DEV_ID"] ?? "").trim();
   const themeRaw = (process.env["DEFAULT_BOARD_THEME"] ?? "modern").trim().toLowerCase();
   const logRaw = (process.env["LOG_LEVEL"] ?? "info").trim().toLowerCase();
 
@@ -67,6 +69,7 @@ export function loadBotConfig(options?: { requireToken?: boolean }): BotConfig {
     discordToken,
     discordClientId,
     devGuildId: devGuildIdRaw || null,
+    devUserId: devUserIdRaw || null,
     defaultBoardTheme,
     themeStorePath: resolve(process.cwd(), "data/guild-themes.json"),
     logLevel,

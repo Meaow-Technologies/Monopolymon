@@ -10,7 +10,7 @@ async function main(): Promise<void> {
     intents: [GatewayIntentBits.Guilds],
   });
 
-  const sessions = new MonopolySessionManager(client, themeStore);
+  const sessions = new MonopolySessionManager(client, themeStore, config.devUserId);
 
   client.once(Events.ClientReady, (readyClient) => {
     console.log(`Monopolymon logged in as ${readyClient.user.tag} (default theme: ${config.defaultBoardTheme})`);

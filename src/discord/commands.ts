@@ -130,6 +130,53 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     .setName("help")
     .setDescription("Quick overview of all Monopolymon commands & gameplay");
 
+  const devCmd = new SlashCommandBuilder()
+    .setName("dev")
+    .setDescription("Developer-only testing commands")
+    .addSubcommand((sub) =>
+      sub
+        .setName("test")
+        .setDescription("Instantly launch a sandbox match with AI bots (developer only)")
+        .addBooleanOption((opt) =>
+          opt
+            .setName("include_me")
+            .setDescription("Join seat 1 yourself alongside the bots (default: true)"),
+        )
+        .addIntegerOption((opt) =>
+          opt
+            .setName("bots")
+            .setDescription("Number of AI bots (1-4, default: 2; auto-adjusted for Showdown/2v2)")
+            .setMinValue(1)
+            .setMaxValue(4),
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName("mode")
+            .setDescription("Game mode (default: classic)")
+            .addChoices(
+              { name: "Classic", value: "classic" },
+              { name: "Speed (Speed Die)", value: "speed" },
+              { name: "Showdown (3 players)", value: "showdown" },
+              { name: "2v2 Teams (4 players)", value: "team2v2" },
+            ),
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName("difficulty")
+            .setDescription("Bot AI difficulty (default: normal)")
+            .addChoices(
+              { name: "Easy", value: "easy" },
+              { name: "Normal", value: "normal" },
+              { name: "Hard", value: "hard" },
+            ),
+        )
+        .addBooleanOption((opt) =>
+          opt
+            .setName("thread")
+            .setDescription("Start in a separate thread instead of this channel (default: false)"),
+        ),
+    ) as SlashCommandBuilder;
+
   return [
     createCmd,
     joinCmd,
@@ -144,12 +191,21 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     rulesCmd,
     stopCmd,
     helpCmd,
+    devCmd,
   ];
 }
 
 /** Returns JSON payloads ready for Discord REST command registration. */
 export function getCommandPayloads(): RESTPostAPIChatInputApplicationCommandsJSONBody[] {
   return buildSlashCommands().map((cmd) => cmd.toJSON());
+}
+
+/** Checks whether a user ID matches the configured `DISCORD_DEV_ID`. */
+export function isDeveloperUser(
+  userId: string,
+  devUserId: string | null | undefined,
+): boolean {
+  return Boolean(devUserId && devUserId.trim() !== "" && userId === devUserId.trim());
 }
 
 /** Checks whether a member has permission to toggle server-wide settings (ManageGuild / Admin). */

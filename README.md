@@ -139,6 +139,7 @@ npm start
 - `/rules [topic]` — Reference embeds for all game rules.
 - `/stop` — Stop the active lobby or game in the current channel/thread (host or moderator).
 - `/help` — Command overview.
+- `/dev test [include_me] [bots] [mode] [difficulty] [thread]` — **Developer-only** (`DISCORD_DEV_ID`) instant sandbox match with AI bots (optionally including yourself in seat 1).
 
 ## Using the Engine
 

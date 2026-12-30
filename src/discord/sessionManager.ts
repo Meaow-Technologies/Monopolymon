@@ -53,9 +53,14 @@ import {
   type ActionResult,
   type BotDifficulty,
   type GameMode,
+  type PlayerCreateInput,
 } from "../engine/index.js";
 import { GuildThemeStore, isBoardThemeId, renderBoardPng } from "../render/index.js";
-import { canManageServerTheme, type RuleTopicId } from "./commands.js";
+import {
+  canManageServerTheme,
+  isDeveloperUser,
+  type RuleTopicId,
+} from "./commands.js";
 import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 import {
   ALL_PROPERTIES_TARGET,
@@ -92,15 +97,17 @@ const TICK_INTERVAL_MS = 1000;
 export class MonopolySessionManager {
   private readonly client: Client;
   private readonly themeStore: GuildThemeStore;
+  private readonly devUserId: string | null;
   private readonly lobbies = new Map<string, LobbyState>();
   private readonly sessions = new Map<string, ActiveGameSession>();
   private readonly channelToId = new Map<string, string>();
   private nextId = 1;
   private timer: NodeJS.Timeout | null = null;
 
-  constructor(client: Client, themeStore: GuildThemeStore) {
+  constructor(client: Client, themeStore: GuildThemeStore, devUserId: string | null = null) {
     this.client = client;
     this.themeStore = themeStore;
+    this.devUserId = devUserId;
   }
 
   /** Starts the background timer loop (bot turns & turn/auction/debt/pause timeouts). */
@@ -428,6 +435,111 @@ export class MonopolySessionManager {
         this.sessions.delete(existingId);
         this.channelToId.delete(interaction.channelId);
         await interaction.reply({ content: "Stopped the active Monopolymon lobby/game in this channel." });
+        return;
+      }
+
+      case "dev": {
+        const sub = interaction.options.getSubcommand();
+        if (!isDeveloperUser(interaction.user.id, this.devUserId)) {
+          await interaction.reply({
+            content: "⛔ This command is restricted to the bot developer (`DISCORD_DEV_ID`).",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (sub === "test") {
+          const includeMe = interaction.options.getBoolean("include_me") ?? true;
+          const requestedBots = interaction.options.getInteger("bots") ?? 2;
+          const mode = (interaction.options.getString("mode") ?? "classic") as GameMode;
+          const difficulty = (interaction.options.getString("difficulty") ?? "normal") as BotDifficulty;
+          const useThread = interaction.options.getBoolean("thread") ?? false;
+
+          const rules = createRulesConfig(mode);
+          const humanCount = includeMe ? 1 : 0;
+          const minBots = Math.max(1, rules.minPlayers - humanCount);
+          const maxBots = Math.max(minBots, rules.maxPlayers - humanCount);
+          const botCount = Math.min(maxBots, Math.max(minBots, requestedBots));
+
+          const sessionId = `dev${this.nextId++}`;
+          let targetChannel: TextBasedChannel | null = interaction.channel;
+
+          if (
+            !useThread &&
+            this.channelToId.has(interaction.channelId)
+          ) {
+            await interaction.reply({
+              content: "A lobby or game is already active in this channel. Use `/stop` first or pass `thread:true`.",
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          if (useThread && interaction.channel && interaction.channel.type === ChannelType.GuildText) {
+            try {
+              targetChannel = await interaction.channel.threads.create({
+                name: `dev-test-${mode}-${sessionId}`,
+                autoArchiveDuration: 1440,
+              });
+            } catch {
+              targetChannel = interaction.channel;
+            }
+          }
+
+          if (!targetChannel || !("send" in targetChannel)) {
+            await interaction.reply({
+              content: "Cannot start a test match in this channel type.",
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+
+          const players: PlayerCreateInput[] = [];
+          if (includeMe) {
+            players.push({
+              id: interaction.user.id,
+              name: interaction.user.globalName ?? interaction.user.username,
+              ...(rules.teamMode ? { team: 0 as const } : {}),
+            });
+          }
+          for (let i = 1; i <= botCount; i++) {
+            const seatIdx = players.length;
+            players.push({
+              id: `bot-${sessionId}-${i}`,
+              name: `Bot ${i}`,
+              isBot: true,
+              botDifficulty: difficulty,
+              ...(rules.teamMode ? { team: (seatIdx % 2) as 0 | 1 } : {}),
+            });
+          }
+
+          const nowMs = Date.now();
+          const state = createGame({ id: sessionId, mode, players, nowMs });
+          const session: ActiveGameSession = {
+            id: sessionId,
+            guildId: interaction.guildId,
+            channelId: targetChannel.id,
+            messageId: null,
+            auctionMessageId: null,
+            hostId: interaction.user.id,
+            state,
+            themeId: this.themeStore.getThemeId(interaction.guildId),
+            casinoPicks: new Map(),
+            tradeDrafts: new Map(),
+            lastBotStepAtMs: 0,
+            lastTimerEditAtMs: nowMs,
+            busy: false,
+            renderSeq: 0,
+          };
+
+          this.sessions.set(session.id, session);
+          this.channelToId.set(session.channelId, session.id);
+
+          await interaction.reply({
+            content: `🧪 Started **${mode.toUpperCase()}** dev test (${includeMe ? "you + " : ""}${botCount} ${difficulty.toUpperCase()} bot${botCount === 1 ? "" : "s"})${targetChannel.id !== interaction.channelId ? ` in <#${targetChannel.id}>` : ""}!`,
+            flags: MessageFlags.Ephemeral,
+          });
+          await this.sendFreshGameMessage(session, buildGameView(session, nowMs));
+        }
         return;
       }
 

@@ -18,6 +18,7 @@ import {
   formatAuctionTimerContent,
   formatTurnTimerContent,
   getCommandPayloads,
+  isDeveloperUser,
   type ActiveGameSession,
   type LobbyState,
 } from "../src/discord/index.js";
@@ -63,7 +64,7 @@ function makeSession(mode: "classic" | "speed" = "classic"): ActiveGameSession {
 }
 
 describe("Discord commands & permission checks", () => {
-  it("exports all 13 top-level slash commands without /monopoly prefix", () => {
+  it("exports all 14 top-level slash commands including developer-only /dev test", () => {
     const names = getCommandPayloads().map((c) => c.name);
     expect(names).toEqual(
       expect.arrayContaining([
@@ -80,9 +81,18 @@ describe("Discord commands & permission checks", () => {
         "rules",
         "stop",
         "help",
+        "dev",
       ]),
     );
     expect(names).not.toContain("monopoly");
+
+    const devCmd = getCommandPayloads().find((c) => c.name === "dev");
+    expect(devCmd?.options?.map((o) => o.name)).toContain("test");
+
+    expect(isDeveloperUser("123456", "123456")).toBe(true);
+    expect(isDeveloperUser("999999", "123456")).toBe(false);
+    expect(isDeveloperUser("123456", null)).toBe(false);
+    expect(isDeveloperUser("123456", "")).toBe(false);
   });
 
   it("renders ephemeral /status with ONLY private menu buttons (no Roll/Buy/End Turn)", () => {
