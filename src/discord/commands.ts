@@ -60,11 +60,16 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
 
   const propertiesCmd = new SlashCommandBuilder()
     .setName("properties")
-    .setDescription("View your own or any player's list of properties privately")
+    .setDescription("View your own properties, peek at a player's, or list all 28 companies")
     .addUserOption((opt) =>
       opt
         .setName("player")
         .setDescription("Optional player to inspect (leave empty to view your own)"),
+    )
+    .addBooleanOption((opt) =>
+      opt
+        .setName("all")
+        .setDescription("Show all 28 properties on the board with ownership (default: false)"),
     ) as SlashCommandBuilder;
 
   const mortgageCmd = new SlashCommandBuilder()

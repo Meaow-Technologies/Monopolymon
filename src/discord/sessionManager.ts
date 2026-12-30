@@ -58,6 +58,7 @@ import { GuildThemeStore, isBoardThemeId, renderBoardPng } from "../render/index
 import { canManageServerTheme, type RuleTopicId } from "./commands.js";
 import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 import {
+  ALL_PROPERTIES_TARGET,
   buildCompanyEmbed,
   buildCustomRulesModal,
   buildGameView,
@@ -292,7 +293,15 @@ export class MonopolySessionManager {
           });
           return;
         }
+        const showAll = interaction.options.getBoolean("all") ?? false;
         const targetUser = interaction.options.getUser("player");
+        if (showAll) {
+          await interaction.reply({
+            ...buildPropertiesDropdownView(session, interaction.user.id, ALL_PROPERTIES_TARGET),
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
         const targetId = targetUser?.id ?? interaction.user.id;
         if (targetUser && !session.state.players.some((p) => p.id === targetId)) {
           await interaction.reply({
@@ -764,6 +773,13 @@ export class MonopolySessionManager {
         await interaction.reply({ ...buildPropertiesDropdownView(session, userId), flags: MessageFlags.Ephemeral });
         return;
       }
+      if (action === "props_all") {
+        await interaction.reply({
+          ...buildPropertiesDropdownView(session, userId, ALL_PROPERTIES_TARGET),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
       if (action === "mortmenu") {
         await interaction.reply({ ...buildMortgageMenuView(session, userId), flags: MessageFlags.Ephemeral });
         return;
@@ -966,7 +982,7 @@ export class MonopolySessionManager {
     if (parts[0] !== "mono") return;
     const scope = parts[1]!;
     const action = parts[2]!;
-    const sessionId = parts[3]!;
+    const sessionId = parts[parts.length - 1]!;
     const session = this.sessions.get(sessionId);
     if (!session) {
       await interaction.reply({ content: "This game has ended.", flags: MessageFlags.Ephemeral });

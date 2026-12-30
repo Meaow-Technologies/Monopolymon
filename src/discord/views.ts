@@ -12,6 +12,7 @@ import {
 import {
   BOARD_SPACES,
   calculateRent,
+  COMPANY_SPACES,
   createRulesConfig,
   evaluateTradeBalance,
   FINANCE_RENT_BY_COUNT,
@@ -496,6 +497,19 @@ function buildActionRows(
               .setCustomId(`mono:upg:open:${id}`)
               .setLabel(`Upgrade (${upgradable.length})`)
               .setStyle(ButtonStyle.Success),
+            new ButtonBuilder()
+              .setCustomId(`mono:game:props_all:${id}`)
+              .setLabel("Properties")
+              .setStyle(ButtonStyle.Secondary),
+          ),
+        );
+      } else {
+        rows.push(
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`mono:game:props_all:${id}`)
+              .setLabel("Properties")
+              .setStyle(ButtonStyle.Secondary),
           ),
         );
       }
@@ -533,16 +547,22 @@ function buildActionRows(
           .setStyle(ButtonStyle.Secondary),
       );
       rows.push(row);
+      const secondaryRow = new ActionRowBuilder<ButtonBuilder>();
       if (upgradable.length > 0) {
-        rows.push(
-          new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder()
-              .setCustomId(`mono:upg:open:${id}`)
-              .setLabel(`Upgrade (${upgradable.length})`)
-              .setStyle(ButtonStyle.Success),
-          ),
+        secondaryRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mono:upg:open:${id}`)
+            .setLabel(`Upgrade (${upgradable.length})`)
+            .setStyle(ButtonStyle.Success),
         );
       }
+      secondaryRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mono:game:props_all:${id}`)
+          .setLabel("Properties")
+          .setStyle(ButtonStyle.Secondary),
+      );
+      rows.push(secondaryRow);
       break;
     }
 
@@ -833,10 +853,15 @@ export function buildStatusView(
   };
 }
 
+export const ALL_PROPERTIES_TARGET = "__all__";
+
 /**
- * Builds the ephemeral `/properties [player]` view showing a grouped list of ANY player's properties
- * (yours by default, or any opponent/bot) with a player switcher dropdown and a property deed dropdown.
- * Selecting a property opens a SEPARATE full deed card message (`buildPropertyDeedMessageView`).
+ * Builds the ephemeral `/properties [player] [all]` view showing either:
+ * - all 28 properties on the board (when `targetPlayerId === ALL_PROPERTIES_TARGET`), with
+ *   "(unowned)" or "(owned by <player>)" directly under each dropdown option; or
+ * - a grouped list of any specific player's properties (yours by default, or any opponent/bot).
+ * Always includes a 1-click player switcher dropdown (with "All Properties (28)").
+ * Selecting a property opens a SEPARATE full PNG deed card message (`buildPropertyDeedMessageView`).
  */
 export function buildPropertiesDropdownView(
   session: ActiveGameSession,
@@ -844,6 +869,101 @@ export function buildPropertiesDropdownView(
   targetPlayerId?: string,
 ): RenderedMessage {
   const { state, id } = session;
+  const isAll = targetPlayerId === ALL_PROPERTIES_TARGET;
+
+  const buildSwitcherRow = (activeValue: string) =>
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`mono:prop:owner:${id}`)
+        .setPlaceholder("Switch view: All Properties or any player...")
+        .addOptions(
+          {
+            label: "🌐 All Properties (28)",
+            description: "View every company on the board with ownership",
+            value: ALL_PROPERTIES_TARGET,
+            default: activeValue === ALL_PROPERTIES_TARGET,
+          },
+          ...state.players.map((p, idx) => {
+            const count = Object.values(state.properties).filter((pr) => pr.ownerId === p.id).length;
+            return {
+              label: `${TOKEN_EMOJIS[idx % TOKEN_EMOJIS.length]} ${p.name}${p.id === viewerId ? " (You)" : ""}`,
+              description: `${count} company(s) · ${formatMoney(p.cash)}${p.bankrupt ? " · OUT" : ""}`,
+              value: p.id,
+              default: p.id === activeValue,
+            };
+          }),
+        ),
+    );
+
+  if (isAll) {
+    const ownedCount = COMPANY_SPACES.filter((c) => state.properties[c.position]?.ownerId !== null).length;
+    const groupLines: string[] = [];
+    for (const group of Object.values(PROPERTY_GROUPS)) {
+      const items = group.positions.map((pos) => {
+        const c = getCompany(pos);
+        const prop = state.properties[pos]!;
+        const owner = prop.ownerId ? getPlayer(state, prop.ownerId) : undefined;
+        const ownerTag = owner ? `**${owner.name}**` : "_unowned_";
+        const extra = prop.mortgaged
+          ? ` · M:${prop.mortgageRoundsLeft ?? 0}r`
+          : prop.buildingLevel > 0
+            ? ` · ${formatLevelStars(prop.buildingLevel)}`
+            : "";
+        return `${c.name} (${ownerTag}${extra})`;
+      });
+      groupLines.push(`• **${group.name}:** ${items.join(", ")}`);
+    }
+
+    const embed = new EmbedBuilder()
+      .setColor(0x10b981)
+      .setTitle(`🌐 All Properties (${ownedCount}/${COMPANY_SPACES.length} owned)`)
+      .setDescription(
+        [
+          ...groupLines,
+          "",
+          "_Select any company from the dropdowns below to open its full deed card image & rent table in a separate message._",
+        ].join("\n"),
+      );
+
+    const formatOption = (c: CompanySpace) => {
+      const prop = state.properties[c.position]!;
+      const owner = prop.ownerId ? getPlayer(state, prop.ownerId) : undefined;
+      const baseDesc = owner ? `(owned by ${owner.name})` : "(unowned)";
+      const extra = prop.mortgaged
+        ? ` · M:${prop.mortgageRoundsLeft ?? 0}r`
+        : prop.buildingLevel > 0
+          ? ` · ${formatLevelStars(prop.buildingLevel)}`
+          : "";
+      return {
+        label: `#${c.position} ${c.name} (${formatMoney(c.price)})`,
+        description: `${baseDesc}${extra}`.slice(0, 100),
+        value: String(c.position),
+      };
+    };
+
+    // Split 28 companies into 2 balanced dropdowns (Discord limit: 25 options per select menu)
+    const firstHalf = COMPANY_SPACES.slice(0, 14).map(formatOption);
+    const secondHalf = COMPANY_SPACES.slice(14).map(formatOption);
+
+    const rows = [
+      buildSwitcherRow(ALL_PROPERTIES_TARGET),
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`mono:prop:select:a:${id}`)
+          .setPlaceholder("Companies #1 – #19 (click to inspect)...")
+          .addOptions(firstHalf),
+      ),
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`mono:prop:select:b:${id}`)
+          .setPlaceholder("Companies #21 – #39 (click to inspect)...")
+          .addOptions(secondHalf),
+      ),
+    ];
+
+    return { embeds: [embed], components: rows };
+  }
+
   const resolvedTargetId = targetPlayerId ?? viewerId;
   const target = getPlayer(state, resolvedTargetId) ?? state.players[0]!;
   const isSelf = target.id === viewerId;
@@ -914,29 +1034,9 @@ export function buildPropertiesDropdownView(
     });
   }
 
-  const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [];
-
-  // Quick player switcher dropdown to peek into ANY player's list in 1 click
-  if (state.players.length > 1) {
-    rows.push(
-      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-        new StringSelectMenuBuilder()
-          .setCustomId(`mono:prop:owner:${id}`)
-          .setPlaceholder(`Viewing: ${target.name} — switch player to peek...`)
-          .addOptions(
-            state.players.map((p, idx) => {
-              const count = Object.values(state.properties).filter((pr) => pr.ownerId === p.id).length;
-              return {
-                label: `${TOKEN_EMOJIS[idx % TOKEN_EMOJIS.length]} ${p.name}${p.id === viewerId ? " (You)" : ""}`,
-                description: `${count} company(s) · ${formatMoney(p.cash)}${p.bankrupt ? " · OUT" : ""}`,
-                value: p.id,
-                default: p.id === target.id,
-              };
-            }),
-          ),
-      ),
-    );
-  }
+  const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [
+    buildSwitcherRow(target.id),
+  ];
 
   if (owned.length > 0) {
     rows.push(
@@ -947,13 +1047,14 @@ export function buildPropertiesDropdownView(
           .addOptions(
             owned.slice(0, 25).map((p) => {
               const c = getCompany(p.position);
+              const extra = p.mortgaged
+                ? ` · M:${p.mortgageRoundsLeft ?? 0}r`
+                : c.buildCost !== null && p.buildingLevel > 0
+                  ? ` · ${formatLevelStars(p.buildingLevel)}`
+                  : "";
               return {
                 label: `#${c.position} ${c.name}`,
-                description: p.mortgaged
-                  ? `Mortgaged (${p.mortgageRoundsLeft ?? 0}r left)`
-                  : c.buildCost !== null
-                    ? `${formatLevelStars(p.buildingLevel)} · ${PROPERTY_GROUPS[c.group].name}`
-                    : PROPERTY_GROUPS[c.group].name,
+                description: `(owned by ${target.name})${extra}`.slice(0, 100),
                 value: String(p.position),
               };
             }),

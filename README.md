@@ -131,7 +131,7 @@ npm start
 - `/leave` — Leave the active lobby in this channel/thread *(deletes the old lobby message and posts a fresh one at the bottom)*.
 - `/status` — View the live board **privately (ephemeral)** with only the private menu buttons (`Trade`, `Properties`, `Mortgage`, `Build / Sell`).
 - `/trade` — Open the private **Trade Builder** for the active game.
-- `/properties [player]` — View your own or peek at any player's grouped property list (with a 1-click player switcher dropdown and separate PNG deed card messages).
+- `/properties [player] [all]` — View your own properties (default), peek at any player's list, or pass `all:true` to list all 28 companies with `(unowned)` / `(owned by <player>)` dropdown labels and separate PNG deed card messages.
 - `/mortgage` — Open the private **Mortgage / Unmortgage** dropdown menu.
 - `/theme <modern|vintage>` — Switch the server's board theme (**Manage Server** / **Administrator** only; updates active games live).
 - `/company <name>` — Inspect any company deed, rent table, and real-world profile (with autocomplete).

@@ -1,6 +1,7 @@
 import { PermissionFlagsBits } from "discord.js";
 import { describe, expect, it } from "vitest";
 import {
+  ALL_PROPERTIES_TARGET,
   buildCompanyEmbed,
   buildGameView,
   buildLobbyView,
@@ -152,6 +153,41 @@ describe("Discord commands & permission checks", () => {
     );
     expect(upgLabels.some((l) => l?.includes("Lidl") && l?.includes("☆☆☆☆☆"))).toBe(true);
     expect(upgLabels.some((l) => l?.includes("Walmart") && l?.includes("☆☆☆☆☆"))).toBe(true);
+
+    // Verify All Properties view lists all 28 companies across 2 dropdowns with (unowned) / (owned by <name>)
+    session.state.properties[39]!.ownerId = "u2"; // Microsoft owned by Bob
+    const allView = buildPropertiesDropdownView(session, "u1", ALL_PROPERTIES_TARGET);
+    expect(allView.embeds[0]!.data.title).toContain("All Properties");
+    expect(allView.components).toHaveLength(3); // switcher + 2 dropdowns (14 + 14 = 28)
+    const dd1 = allView.components[1]!.toJSON();
+    const dd2 = allView.components[2]!.toJSON();
+    const allOptions = [
+      ...("options" in dd1.components[0]! ? dd1.components[0].options : []),
+      ...("options" in dd2.components[0]! ? dd2.components[0].options : []),
+    ];
+    expect(allOptions).toHaveLength(28);
+    expect(allOptions.find((o) => o.value === "1")?.description).toContain("(owned by Alice)");
+    expect(allOptions.find((o) => o.value === "39")?.description).toContain("(owned by Bob)");
+    expect(allOptions.find((o) => o.value === "6")?.description).toBe("(unowned)");
+
+    // Verify /properties slash command has optional `player` and optional `all`
+    const propCmd = getCommandPayloads().find((c) => c.name === "properties");
+    const playerOpt = propCmd?.options?.find((o) => o.name === "player");
+    const allOpt = propCmd?.options?.find((o) => o.name === "all");
+    expect(playerOpt?.required).toBeFalsy();
+    expect(allOpt?.required).toBeFalsy();
+
+    // Verify game message has Properties button wired to All Properties, while /status stays wired to personal view
+    const liveView = buildGameView(session, 1000);
+    const liveIds = liveView.components.flatMap((r) =>
+      r.toJSON().components.map((c) => ("custom_id" in c ? c.custom_id : "")),
+    );
+    expect(liveIds).toContain("mono:game:props_all:g-ui");
+    const statusView = buildStatusView(session, "u1", 1000);
+    const statusIds = statusView.components.flatMap((r) =>
+      r.toJSON().components.map((c) => ("custom_id" in c ? c.custom_id : "")),
+    );
+    expect(statusIds).toContain("mono:game:props:g-ui");
 
     // Verify deed PNG magic header
     const png = renderDeedCardPng("vintage", 39, session.state);
