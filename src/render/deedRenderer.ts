@@ -353,7 +353,7 @@ export function renderSpotlightCompanyCardPng(
   const prop = state?.properties[position];
   const owner = prop?.ownerId && state ? getPlayer(state, prop.ownerId) : undefined;
 
-  const W = 720;
+  const W = 900;
   const H = 900;
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext("2d");

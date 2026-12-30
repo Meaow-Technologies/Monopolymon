@@ -703,9 +703,9 @@ export async function renderBoardSpotlightPng(
           });
     const cardImg = await loadImage(cardPng);
 
-    // Fill center court prominently so every word & number stays HUGE even at Discord's ~400px embed width!
-    const maxW = space.kind === "company" ? 720 : 840;
-    const maxH = space.kind === "company" ? 900 : 720;
+    // Fill right out to the edges of the center court so cards are MASSIVE & crisp on Discord!
+    const maxW = CENTER_SIZE - 40; // 1084
+    const maxH = CENTER_SIZE - 40; // 1084
     const scale = Math.min(maxW / cardImg.width, maxH / cardImg.height);
     const drawW = Math.round(cardImg.width * scale);
     const drawH = Math.round(cardImg.height * scale);
@@ -759,34 +759,37 @@ export async function renderBoardSpotlightPng(
   }
   const highlightColor = theme.id === "modern" ? "#F43F5E" : "#C1272D";
 
-  // Glowing directional arrow (only draw shaft if there is visible distance)
-  if (Math.hypot(stopX - arrowStartX, stopY - arrowStartY) > 26) {
+  // Glowing directional arrow (draws crisp pointer even when card nearly touches the edge!)
+  const arrowDist = Math.hypot(stopX - arrowStartX, stopY - arrowStartY);
+  if (arrowDist > 8) {
     ctx.save();
-    ctx.strokeStyle = "#FFFFFF";
-    ctx.lineWidth = 20;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(arrowStartX, arrowStartY);
-    ctx.lineTo(stopX - ux * 18, stopY - uy * 18);
-    ctx.stroke();
+    if (arrowDist > 34) {
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = 20;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(arrowStartX, arrowStartY);
+      ctx.lineTo(stopX - ux * 18, stopY - uy * 18);
+      ctx.stroke();
 
-    ctx.strokeStyle = highlightColor;
-    ctx.lineWidth = 12;
-    ctx.beginPath();
-    ctx.moveTo(arrowStartX, arrowStartY);
-    ctx.lineTo(stopX - ux * 18, stopY - uy * 18);
-    ctx.stroke();
+      ctx.strokeStyle = highlightColor;
+      ctx.lineWidth = 12;
+      ctx.beginPath();
+      ctx.moveTo(arrowStartX, arrowStartY);
+      ctx.lineTo(stopX - ux * 18, stopY - uy * 18);
+      ctx.stroke();
+    }
 
     // Crisp triangular arrowhead
-    const headLen = 38;
-    const headW = 24;
+    const headLen = Math.min(42, Math.max(26, arrowDist + 16));
+    const headW = 28;
     const perpX = -uy;
     const perpY = ux;
     ctx.fillStyle = highlightColor;
     ctx.strokeStyle = "#FFFFFF";
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.moveTo(stopX + ux * 8, stopY + uy * 8);
+    ctx.moveTo(stopX + ux * 12, stopY + uy * 12);
     ctx.lineTo(stopX - ux * headLen + perpX * headW, stopY - uy * headLen + perpY * headW);
     ctx.lineTo(stopX - ux * headLen - perpX * headW, stopY - uy * headLen - perpY * headW);
     ctx.closePath();
