@@ -43,7 +43,7 @@ Strict layer rules:
 - **Never use `fetchReply`:** It is deprecated in `discord.js` v14. Always pass `withResponse: true` and read `response.resource?.message?.id`.
 - **Slash command prefixes:** All commands are flat top-level commands with the `mp-` prefix (`/mp-create`, `/mp-join`, `/mp-leave`, `/mp-status`, `/mp-trade`, `/mp-properties`, `/mp-mortgage`, `/mp-theme`, `/mp-company`, `/mp-calc`, `/mp-rules`, `/mp-stop`, `/mp-help`, `/mp-ping`, `/mp-profile`, `/mp-achievements`, `/mp-leaderboard`, `/mp-dev test`, `/mp-dev shutdown`) — keep the `mp-` prefix consistent and do **not** convert them to nested `/monopoly` subcommands.
 - **Developer-only commands:** `/mp-dev` has `.setDefaultMemberPermissions(0n)` (hides it from non-admins in servers) and enforces `isDeveloperUser(interaction.user.id, this.devUserId)` against `DISCORD_DEV_ID`.
-- **Profile tracking (`src/discord/profileStore.ts`):** Track human-only action deltas per session via `recordSessionEvents(session, events)` (immune to the 200-event rolling log cap) and finalize strictly once in `cleanupIfEnded` using `session.statsRecorded`. Never award XP or record profiles for bots.
+- **Profile tracking (`src/discord/profileStore.ts`):** Track human-only action deltas per session via `recordSessionEvents(session, events)` (stored per session, independent of the returned event array length) and finalize strictly once in `cleanupIfEnded` using `session.statsRecorded`. Persistence is atomic (temp + rename), corrupt files are quarantined, and failed saves are retried from `tick()`. Never award XP or record profiles for bots.
 
 ### Concurrency & Component Limits
 - **Do not block read-only ephemeral menus on `session.busy`:** `tick()` runs every 1s (4s timer edits + 1.2s bot steps + PNG renders). Read-only menus (`game:props`, `game:props_all`, `game:manage`, `game:mortmenu`, `game:trade`, `upg:open`, `mgr:menu`, `mgr:back`, `auc:custom`, `tb:cash`, and `prop:owner` / `prop:select`) must bypass `withSessionLock` so they always respond immediately.
@@ -56,20 +56,21 @@ Strict layer rules:
 
 ### Rendering (`src/render/`)
 - Board canvas is `1600×1600` (`src/render/geometry.ts`). Desktop Discord downscales embeds to ~420px wide, so spotlight cards must use high-contrast surfaces, bold readable typography, minimal text, and fill the center court (`CENTER_SIZE - 40`).
-- **Font loading on Linux/NixOS:** Never rely on multi-family CSS font fallback strings in `@napi-rs/canvas` (they can silently render blank text on NixOS). Always register fonts via `src/render/fonts.ts` (`fc-match` + `GlobalFonts.registerFromPath`).
+- **Async rendering on the bot hot path:** `renderBoardPngAsync` and `renderBoardSpotlightPng` draw synchronously then encode PNG asynchronously (lossless `compressionLevel: 1`, single encode for spotlights). `buildGameView`/`buildStatusView`/`buildRollLandingMessage` snapshot state before awaiting so the board PNG and embed always describe the same state. Keep sync `renderBoardPng` for assets/tests; both produce identical bytes. See `docs/PERFORMANCE.md`.
+- **Font loading on Linux/NixOS:** Never rely on multi-family CSS font fallback strings in `@napi-rs/canvas` (they can silently render blank text on NixOS). Always register fonts via `src/render/fonts.ts` (`fc-match` + `GlobalFonts.registerFromPath`). Because resolution uses the host's `fc-match`, regenerated vintage PNGs can differ across machines.
 - All 28 companies have bespoke geometric emblems in `src/render/companySymbols.ts` and all 40 spaces have card renderers in `src/render/spaceRenderer.ts`.
-- Pre-generated PNGs live under `assets/modern/`, `assets/vintage/`, `assets/branding/`, and `assets/previews/`.
+- Pre-generated PNGs live under `assets/modern/`, `assets/vintage/`, `assets/branding/`, and `assets/previews/`. They are repository/preview artifacts: the bot renders boards and cards dynamically at runtime and does not read `assets/`.
 
 ### Hosting, Deployment & Scripts
-- **Hosted on Railway:** Auto-deploys on push to `main` from GitHub using the multi-stage [Dockerfile](Dockerfile) (`node:22-slim`). Runs as a Discord Gateway worker with **no HTTP port or public domain**.
+- **Hosted on Railway:** Auto-deploys on push to `main` from GitHub using the multi-stage [Dockerfile](Dockerfile) (`node:22-slim`). Runs as a Discord Gateway worker with **no HTTP port or public domain**, as the non-root `node` user (UID 1000).
 - **Container fonts:** `Dockerfile` installs `fontconfig`, `fonts-dejavu-core`, and `fonts-liberation` (+ `fc-cache -fv`) so `@napi-rs/canvas` renders text cleanly in production.
-- **Persistent storage:** A Railway Volume is mounted at **`/app/data`** to persist `data/profiles.json` and `data/guild-themes.json` across redeploys.
+- **Persistent storage:** A Railway Volume is mounted at **`/app/data`** to persist `data/profiles.json` and `data/guild-themes.json` across redeploys. The mounted volume must be writable by UID 1000 (`node`).
 - **Commands & restarts:** Pushing code auto-redeploys on Railway; only run `npm run deploy:commands` manually when `src/discord/commands.ts` changes (skip `DISCORD_DEV_GUILD_ID` in production for global commands). Note that `/mp-dev shutdown` exits cleanly, which causes Railway's default restart policy to restart the container.
 - **Scripts:** `scripts/*.ts` must import from `../src/...` (never `../dist/...`) and compile via `tsconfig.scripts.json` into `dist/scripts-build` so clean checkouts and Node 20 CI pass without `--experimental-strip-types`.
 
 ## Security & Git Hygiene
 
-- **Never read, print, log, or commit `.env`, `data/`, or `examples/`.** `.env` holds live bot credentials and `DISCORD_DEV_ID`.
+- **Never read, print, log, or commit `.env`, `data/`, or `examples/`.** `.env` holds live bot credentials and `DISCORD_DEV_ID`. Only `.env.example` (placeholders) is tracked; `.env*`, `*.pem`, `*.key`, `.npmrc`, and `.git-credentials` are gitignored — keep them untracked.
 - Keep commits small, focused, and conventional (e.g., `feat(discord): ...`, `fix(engine): ...`, `docs: ...`). Verify `git status` is clean after committing.
 - When `src/discord/commands.ts` changes, remind the user to run `npm run deploy:commands && npm start`. Otherwise remind them to restart with `npm start`.
 
@@ -80,10 +81,12 @@ Strict layer rules:
 | `npm run typecheck` | Strict TypeScript check (`tsc --noEmit`) |
 | `npm run build` | Compile to `dist/` (`tsc -p tsconfig.build.json`) |
 | `npm test` | Run Vitest suite (`tests/*.test.ts`) |
-| `npm run simulate` | Run 100 headless AI-vs-AI games across all 4 core modes |
+| `npm run test:watch` | Run Vitest in watch mode |
+| `npm run simulate` | Run 100 headless AI-vs-AI games across the 4 preset modes (Classic, Speed, Showdown, 2v2; Custom excluded) |
 | `npm run generate:assets` | Regenerate Modern & Vintage asset packs + preview PNGs |
 | `npm run deploy:commands` | Register slash commands with Discord (uses `DISCORD_DEV_GUILD_ID` if set) |
 | `npm start` | Run the compiled bot (`node dist/index.js`) |
+| `npm run dev` | Build and run the compiled bot |
 
 ## Verification Checklist
 
@@ -91,5 +94,5 @@ Before finishing any code change:
 1. Run `npm run typecheck && npm run build && npm test`.
 2. If you touched `src/engine/`, also run `npm run simulate`.
 3. If you touched `src/render/`, verify rendered PNGs (or run `npm run generate:assets` if static assets changed) and check `tests/render.test.ts`.
-4. Add or update targeted tests in `tests/` for new behavior or bug fixes.
+4. Add or update targeted tests in `tests/` for new behavior or bug fixes; for engine state changes, run the property suite (`tests/invariants.property.test.ts`, `tests/regression_properties.test.ts`) and keep `docs/INVARIANTS.md` aligned.
 5. Commit your edits cleanly on `main` (never staging `.env`, `data/`, or `examples/`).

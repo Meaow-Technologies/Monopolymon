@@ -23,7 +23,7 @@ Thank you for your interest in contributing!
 - **Inject randomness via `Rng`.** Never call `Math.random()` directly inside game logic so tests and simulations remain deterministic.
 - **Return `ActionResult` instead of throwing** on invalid player moves. Reserve thrown errors for invalid programmer input (e.g., creating a game with 1 player).
 - **Document rule differences.** Whenever adding or changing a game rule, update both `docs/RULES.md` and the relevant test suite in `tests/`.
-- **Avoid secrets.** Never commit `.env` files, Discord tokens, or local IDE files.
+- **Avoid secrets.** Never commit `.env*` files (except `.env.example` placeholders), Discord tokens, private keys, or local IDE files.
 
 ## Pull Request Checklist
 

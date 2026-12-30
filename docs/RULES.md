@@ -51,7 +51,7 @@ When a player declines to buy an unowned company (or a mortgage expires):
 | **Speed** | 2–5 | $17,500 | 45s | 30m / 40m | Uneven building, **Speed Die** from round 8 |
 | **Showdown** | 3 | $25,000 | 45s | 30m / 40m | Pre-dealt board, unlimited build until selling, 75% sell-back, instant own-mortgage auction, +`Field Destruction` card |
 | **2v2** | 4 | $15,000 | 75s | 46m / 61m | Alternating A/B/A/B seats, no teammate rent, unrestricted teammate trades, teammate inherits on bank debt |
-| **Custom** | 2–5 | $5k–$50k | 30s–120s | 10m–120m / 10m–150m | Host configures all 12 rules |
+| **Custom** | 2–5 | $5k–$50k | 30s–120s | 10m–120m / 10m–150m | Host configures 9 table settings via the lobby modal |
 
 ### Speed Die (Round 8+ in Speed & Showdown)
 - Faces: `1`, `2`, `3`, `BUS`, `BUS`, `M1`.

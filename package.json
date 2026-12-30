@@ -4,10 +4,14 @@
   "description": "Open-source Discord bot reimplementing Monopoly Online (monopoly-game.io) with real global companies, industry sectors, Casino mini-game, dynamic economy, and multiple game modes.",
   "type": "module",
   "license": "MIT",
-  "author": "",
+  "author": "Meaow Technologies",
   "repository": {
     "type": "git",
-    "url": "https://github.com/your-username/monopolymon.git"
+    "url": "https://github.com/Meaow-Technologies/Monopolymon.git"
+  },
+  "homepage": "https://github.com/Meaow-Technologies/Monopolymon#readme",
+  "bugs": {
+    "url": "https://github.com/Meaow-Technologies/Monopolymon/issues"
   },
   "keywords": [
     "discord-bot",
@@ -33,7 +37,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
   },
   "dependencies": {
     "@napi-rs/canvas": "^1.2.1",

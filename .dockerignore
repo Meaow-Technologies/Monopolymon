@@ -8,6 +8,10 @@ coverage
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+.npmrc
+.git-credentials
 data
 examples
 assets
