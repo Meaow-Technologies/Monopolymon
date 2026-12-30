@@ -26,6 +26,7 @@
     "test:watch": "vitest",
     "simulate": "npm run build && node --experimental-strip-types scripts/simulate.ts",
     "generate:assets": "npm run build && node --experimental-strip-types scripts/generate-assets.ts",
+    "generate:pfp": "node --experimental-strip-types scripts/generate-pfp.ts",
     "deploy:commands": "npm run build && node dist/discord/registerCommands.js",
     "start": "node dist/index.js",
     "dev": "npm run build && node dist/index.js"
