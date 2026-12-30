@@ -2,7 +2,15 @@
 
 An open-source TypeScript Discord bot reimplementing the real-company Monopoly game from [monopoly-game.io/en](https://monopoly-game.io/en) — complete with 28 global brands across 10 industry sectors, a shuffled 20+1 Chance deck, Casino corner mini-game, dynamic anti-stalling economy, Speed Die, AI bots, and custom round-robin auctions.
 
-> **Status:** Phase 1 complete — the pure, Discord-agnostic TypeScript game engine, test suite, and AI simulation harness are ready. Next up: visual game assets and the Discord bot adapter (`discord.js` v14).
+> **Status:** Phases 1 & 2 complete — core TypeScript game engine, test suite, AI simulation harness, and both **Modern** & **Vintage** visual asset packs / live PNG board renderer are ready. Next up: the Discord bot adapter (`discord.js` v14).
+
+## Board Themes (Modern & Vintage)
+
+Server moderators can toggle which visual theme their server uses (backed by `GuildThemeStore`):
+
+| Modern (`monopoly-game.io`-inspired) | Vintage (Classic Parchment) |
+| :---: | :---: |
+| ![Modern Board Preview](assets/previews/modern-showcase.png) | ![Vintage Board Preview](assets/previews/vintage-showcase.png) |
 
 ## Features
 
@@ -71,6 +79,9 @@ npm test
 
 # Run 100 headless AI-vs-AI games across Classic, Speed, Showdown & 2v2
 npm run simulate
+
+# Regenerate all Modern & Vintage PNG assets + showcase previews
+npm run generate:assets
 ```
 
 ## Using the Engine
@@ -113,8 +124,8 @@ See [docs/RULES.md](docs/RULES.md) for the complete rules reference.
 ## Roadmap
 
 - [x] **Phase 1:** Pure TypeScript game engine, tests, 100-game simulation verifier, open-source repo setup
-- [ ] **Phase 2:** Game assets (board template, company badges, dice, Chance card graphics, token sprites)
-- [ ] **Phase 3:** Discord bot adapter (`discord.js` v14 slash commands, live PNG board, interactive buttons/selects/modals, timers)
+- [x] **Phase 2:** Modern & Vintage visual asset packs (`assets/modern/`, `assets/vintage/`), live PNG board renderer, and per-guild moderator theme store
+- [ ] **Phase 3:** Discord bot adapter (`discord.js` v14 slash commands, `/monopoly theme modern|vintage`, interactive buttons/selects/modals, timers)
 
 ## Contributing
 

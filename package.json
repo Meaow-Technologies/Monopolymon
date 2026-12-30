@@ -24,11 +24,15 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "simulate": "npm run build && node --experimental-strip-types scripts/simulate.ts"
+    "simulate": "npm run build && node --experimental-strip-types scripts/simulate.ts",
+    "generate:assets": "npm run build && node --experimental-strip-types scripts/generate-assets.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1"
   }
 }
