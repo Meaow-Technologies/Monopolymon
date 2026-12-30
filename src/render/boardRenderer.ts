@@ -31,7 +31,7 @@ import {
   getTokenAnchors,
   type TileGeometry,
 } from "./geometry.js";
-import { renderDeedCardPng } from "./deedRenderer.js";
+import { renderSpotlightCompanyCardPng } from "./deedRenderer.js";
 import { renderSpaceCardPng } from "./spaceRenderer.js";
 import { getBoardTheme, type BoardTheme, type BoardThemeId, type PlayerTokenStyle } from "./themes.js";
 
@@ -696,16 +696,16 @@ export async function renderBoardSpotlightPng(
   if (shouldOverlay) {
     const cardPng =
       space.kind === "company"
-        ? renderDeedCardPng(theme, spotlightPosition, state)
+        ? renderSpotlightCompanyCardPng(theme, spotlightPosition, state)
         : renderSpaceCardPng(theme, spotlightPosition, {
             state,
             ...(options?.chanceCardId ? { chanceCardId: options.chanceCardId } : {}),
           });
     const cardImg = await loadImage(cardPng);
 
-    // Fit nicely inside center court with generous breathing room for the pointer arrow
-    const maxW = space.kind === "company" ? 640 : 680;
-    const maxH = space.kind === "company" ? 800 : 560;
+    // Fill center court prominently so every word & number stays HUGE even at Discord's ~400px embed width!
+    const maxW = space.kind === "company" ? 720 : 840;
+    const maxH = space.kind === "company" ? 900 : 720;
     const scale = Math.min(maxW / cardImg.width, maxH / cardImg.height);
     const drawW = Math.round(cardImg.width * scale);
     const drawH = Math.round(cardImg.height * scale);

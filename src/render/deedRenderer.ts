@@ -334,3 +334,232 @@ export function renderDeedCardPng(
   ctx.restore();
   return canvas.toBuffer("image/png");
 }
+
+/**
+ * Renders an ultra-bold, high-contrast, compact company card (720x900) engineered
+ * to remain razor-sharp even when Discord downscales a 1600px board embed to ~400px wide!
+ * Used as the center-court overlay inside `renderBoardSpotlightPng`.
+ */
+export function renderSpotlightCompanyCardPng(
+  themeOrId: BoardTheme | BoardThemeId,
+  position: number,
+  state?: GameState,
+): Buffer {
+  ensureFontsRegistered();
+  const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
+  const company = getCompany(position);
+  const group = PROPERTY_GROUPS[company.group];
+  const groupColor = theme.groups[company.group];
+  const prop = state?.properties[position];
+  const owner = prop?.ownerId && state ? getPlayer(state, prop.ownerId) : undefined;
+
+  const W = 720;
+  const H = 900;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext("2d");
+
+  const cardBg = theme.id === "modern" ? "#FFFFFF" : "#FAF3E0";
+  const ink = "#0F172A";
+  const muted = "#475569";
+  const rad = theme.id === "modern" ? 28 : 10;
+
+  // Solid crisp high-contrast card
+  roundedRectPath(ctx, 8, 8, W - 16, H - 16, rad);
+  ctx.fillStyle = cardBg;
+  ctx.fill();
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = theme.id === "modern" ? "#0F172A" : "#3A2C21";
+  ctx.stroke();
+
+  // Giant bold color header
+  const headerH = 216;
+  roundedRectPath(ctx, 20, 20, W - 40, headerH, theme.id === "modern" ? 20 : 6);
+  ctx.fillStyle = groupColor;
+  ctx.fill();
+
+  // Big bright position badge centered at top of header
+  ctx.beginPath();
+  ctx.arc(W / 2, 108, 60, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.fill();
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = "rgba(15,23,42,0.22)";
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = ink;
+  ctx.font = `900 54px ${theme.fonts.mono}`;
+  ctx.fillText(String(company.position), W / 2, 110);
+
+  // Subtle company emblem inside header left + price pill right
+  drawCompanySymbol(ctx, company.id, company.group, 102, 108, 56, "#FFFFFF");
+  ctx.fillStyle = "rgba(0,0,0,0.26)";
+  roundedRectPath(ctx, W - 216, 76, 174, 62, 31);
+  ctx.fill();
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = `900 32px ${theme.fonts.mono}`;
+  ctx.fillText(`$${company.price.toLocaleString()}`, W - 129, 108);
+
+  // Giant bold company name + sector bar
+  ctx.fillStyle = ink;
+  const titleSize = company.name.length > 13 ? 48 : 62;
+  ctx.font = `900 ${titleSize}px ${theme.fonts.display}`;
+  ctx.fillText(company.name.toUpperCase(), W / 2, 300);
+
+  ctx.fillStyle = muted;
+  ctx.font = `bold 24px ${theme.fonts.display}`;
+  ctx.fillText(
+    owner ? `${group.name.toUpperCase()}  ·  ${owner.name.toUpperCase()}` : `${group.name.toUpperCase()}  ·  UNOWNED`,
+    W / 2,
+    352,
+  );
+
+  // Divider line
+  ctx.strokeStyle = "#CBD5E1";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(46, 386);
+  ctx.lineTo(W - 46, 386);
+  ctx.stroke();
+
+  // Column headers
+  ctx.fillStyle = muted;
+  ctx.font = `900 22px ${theme.fonts.display}`;
+  ctx.textAlign = "left";
+  ctx.fillText("LEVEL", 54, 420);
+  ctx.textAlign = "right";
+  ctx.fillText("RENT", W - 54, 420);
+
+  const tableRows: Array<{ label: string; value: string; levelNum: number; active: boolean }> = [];
+  if (company.rentTable) {
+    const t = company.rentTable;
+    const hasMono =
+      prop?.ownerId && state ? ownsFullGroup(state.properties, prop.ownerId, company.group) : false;
+    const anyMort = state ? groupHasMortgage(state.properties, company.group) : false;
+    const lvl = prop?.buildingLevel ?? -1;
+
+    tableRows.push({
+      label: hasMono && !anyMort && lvl === 0 ? "FULL SET (2×)" : "BASE RENT",
+      value: `$${(hasMono && !anyMort && lvl === 0 ? t[0] * 2 : t[0]).toLocaleString()}`,
+      levelNum: 0,
+      active: Boolean(prop && !prop.mortgaged && lvl === 0),
+    });
+    for (let i = 1; i <= 5; i++) {
+      tableRows.push({
+        label: i === 5 ? "CORPORATION" : `${i} BRANCH${i === 1 ? "" : "ES"}`,
+        value: `$${t[i as 1 | 2 | 3 | 4 | 5].toLocaleString()}`,
+        levelNum: i,
+        active: Boolean(prop && !prop.mortgaged && lvl === i),
+      });
+    }
+  } else if (company.group === "finance") {
+    const count =
+      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "finance") : -1;
+    for (let i = 1; i <= 4; i++) {
+      tableRows.push({
+        label: `${i} FINANCE OWNED`,
+        value: `$${FINANCE_RENT_BY_COUNT[i as 1 | 2 | 3 | 4].toLocaleString()}`,
+        levelNum: i,
+        active: Boolean(prop && !prop.mortgaged && count === i),
+      });
+    }
+  } else {
+    const count =
+      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "industry") : -1;
+    tableRows.push({
+      label: "1 INDUSTRY",
+      value: `${INDUSTRY_MULTIPLIER_ONE}× DICE`,
+      levelNum: 1,
+      active: Boolean(prop && !prop.mortgaged && count === 1),
+    });
+    tableRows.push({
+      label: "2 INDUSTRIES",
+      value: `${INDUSTRY_MULTIPLIER_BOTH}× DICE`,
+      levelNum: 2,
+      active: Boolean(prop && !prop.mortgaged && count >= 2),
+    });
+  }
+
+  const startY = 446;
+  const rowH = company.rentTable ? 66 : 92;
+  tableRows.forEach((row, idx) => {
+    const ry = startY + idx * rowH;
+    roundedRectPath(ctx, 36, ry, W - 72, rowH - 8, 12);
+    if (row.active) {
+      ctx.fillStyle = theme.id === "modern" ? "#FEF08A" : "#E5D3A1";
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = groupColor;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = idx % 2 === 0 ? "rgba(15, 23, 42, 0.06)" : "rgba(15, 23, 42, 0.02)";
+      ctx.fill();
+    }
+
+    // Crisp chunky 1-5 level diamond pips for buildable properties
+    if (company.rentTable && row.levelNum > 0) {
+      for (let d = 1; d <= 5; d++) {
+        const dx = 72 + (d - 1) * 44;
+        const dy = ry + (rowH - 8) / 2;
+        ctx.save();
+        ctx.translate(dx, dy);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = d <= row.levelNum ? (row.active ? "#0F172A" : groupColor) : "#E2E8F0";
+        ctx.strokeStyle = d <= row.levelNum ? "#0F172A" : "#94A3B8";
+        ctx.lineWidth = 2.5;
+        ctx.fillRect(-13, -13, 26, 26);
+        ctx.strokeRect(-13, -13, 26, 26);
+        ctx.restore();
+      }
+    } else {
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = ink;
+      ctx.font = `900 28px ${theme.fonts.display}`;
+      ctx.fillText(row.label, 58, ry + (rowH - 8) / 2);
+    }
+
+    // Giant rent number
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = ink;
+    ctx.font = `900 36px ${theme.fonts.mono}`;
+    ctx.fillText(row.value, W - 54, ry + (rowH - 8) / 2);
+  });
+
+  // Compact bold bottom bar: Mortgage & Build cost
+  const footY = H - 36;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = muted;
+  ctx.font = `bold 21px ${theme.fonts.mono}`;
+  const footerInfo =
+    company.buildCost !== null
+      ? `BUILD $${company.buildCost.toLocaleString()}   ·   MORTGAGE $${company.mortgageValue.toLocaleString()}`
+      : `MORTGAGE $${company.mortgageValue.toLocaleString()}   ·   UNMORTGAGE $${getUnmortgageCost(company).toLocaleString()}`;
+  ctx.fillText(footerInfo, W / 2, footY);
+
+  // Mortgaged banner stamp
+  if (prop?.mortgaged) {
+    ctx.save();
+    ctx.translate(W / 2, H / 2 + 120);
+    ctx.rotate(-0.16);
+    roundedRectPath(ctx, -230, -44, 460, 88, 12);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.92)";
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#FBBF24";
+    ctx.stroke();
+    ctx.fillStyle = "#FBBF24";
+    ctx.font = `900 34px ${theme.fonts.mono}`;
+    ctx.fillText(
+      prop.mortgageRoundsLeft !== null ? `MORTGAGED · ${prop.mortgageRoundsLeft}r LEFT` : "MORTGAGED",
+      0,
+      2,
+    );
+    ctx.restore();
+  }
+
+  return canvas.toBuffer("image/png");
+}

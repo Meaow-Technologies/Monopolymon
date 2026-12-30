@@ -126,7 +126,7 @@ npm start
 
 ### Slash Commands
 
-- `/create [mode] [thread]` — Open a lobby (`classic`, `speed`, `showdown`, `team2v2`, `custom`) with Join/Leave/Bots/Teams/Custom Rules/Start buttons.
+- `/create [mode] [thread]` — Open a lobby directly in the channel (`thread:true` to isolate in a thread) for `classic`, `speed`, `showdown`, `team2v2`, or `custom`.
 - `/join` — Join the active lobby in this channel/thread *(deletes the old lobby message and posts a fresh one at the bottom)*.
 - `/leave` — Leave the active lobby in this channel/thread *(deletes the old lobby message and posts a fresh one at the bottom)*.
 - `/status` — View the live board **privately (ephemeral)** with only the private menu buttons (`Trade`, `Properties`, `Mortgage`, `Build / Sell`).

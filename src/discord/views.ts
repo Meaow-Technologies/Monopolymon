@@ -373,27 +373,74 @@ export async function buildRollLandingMessage(
 
   const landEmbed = new EmbedBuilder()
     .setColor(spaceColor)
-    .setImage(`attachment://spotlight-${landedPos}.png`);
+    .setAuthor({ name: `${current.name}'s turn` })
+    .setImage(`attachment://spotlight-${landedPos}.png`)
+    .setFooter({
+      text: `${getBoardTheme(themeId).displayName} Edition · Round ${state.round} · ${state.rules.mode.toUpperCase()}`,
+    });
 
   if (rentEv && space.kind === "company") {
     const creditorId = rentEv.data?.["creditorId"] as string | undefined;
     const creditor = creditorId ? getPlayer(state, creditorId) : undefined;
     const grossRent = Number(rentEv.data?.["grossRent"] ?? 0);
+    const taxAmount = Number(rentEv.data?.["taxAmount"] ?? 0);
     const prop = state.properties[space.position]!;
+    const levelEmoji =
+      space.buildCost === null
+        ? PROPERTY_GROUPS[space.group].name
+        : prop.buildingLevel === 5
+          ? "🏨 Corporation (Lv 5)"
+          : prop.buildingLevel > 0
+            ? `${"🏠".repeat(prop.buildingLevel)} (Lv ${prop.buildingLevel})`
+            : "Bare lot";
+
     landEmbed
       .setTitle(`Paid rent to ${creditor?.name ?? "owner"}!`)
       .setDescription(
         creditor
-          ? `<@${current.id}> 💸 → <@${creditor.id}>`
+          ? `<@${current.id}> 🏦 → <@${creditor.id}> 👛${taxAmount > 0 ? `\n*(Bank took **${formatMoney(taxAmount)}** rent tax)*` : ""}`
           : rentEv.message,
       )
       .addFields(
-        { name: "Rent", value: `**${formatMoney(grossRent)}**`, inline: true },
-        {
-          name: "Level",
-          value: space.buildCost !== null ? formatLevelStars(prop.buildingLevel) : PROPERTY_GROUPS[space.group].name,
-          inline: true,
-        },
+        { name: "💵 Property Rent", value: `**${formatMoney(grossRent)}**`, inline: true },
+        { name: "🏠 Rent Level", value: levelEmoji, inline: true },
+      );
+  } else if (space.kind === "company" && state.phase.kind === "buy_decision") {
+    const group = PROPERTY_GROUPS[space.group];
+    const ownedInGroup = group.positions.filter((pos) => state.properties[pos]?.ownerId === current.id).length;
+    landEmbed
+      .setTitle(`${space.name} (#${space.position}) is unowned!`)
+      .setDescription(`**${group.name}** (${ownedInGroup}/${group.positions.length} owned by ${current.name})`)
+      .addFields(
+        { name: "💰 Price", value: `**${formatMoney(space.price)}**`, inline: true },
+        { name: "🔨 Auction Start (10%)", value: `**${formatMoney(getAuctionOpeningBid(space.price, state.rules))}**`, inline: true },
+        { name: "🏠 Build Cost", value: space.buildCost !== null ? `**${formatMoney(space.buildCost)}**` : "—", inline: true },
+      );
+  } else if (space.kind === "casino") {
+    landEmbed
+      .setTitle("🎰 Landed on Casino!")
+      .setDescription("Pick **1–3 numbers (1–6)** and bet **$1,000** — or skip!")
+      .addFields(
+        { name: "🏆 Jackpot Pool", value: `**${formatMoney(state.casinoJackpot)}**`, inline: true },
+        { name: "🎯 Payouts", value: "1# `6×` · 2# `3×` · 3# `2×`", inline: true },
+      );
+  } else if (space.kind === "tax") {
+    landEmbed
+      .setTitle(`💸 ${space.name}`)
+      .addFields(
+        { name: "Amount Paid", value: `**${formatMoney(space.amount)}**`, inline: true },
+        { name: "Cash Left", value: `**${formatMoney(current.cash)}**`, inline: true },
+      );
+  } else if (chanceCardId) {
+    const chanceEvMsg = rollEvents.find((e) => e.type === "chance_drawn")?.message ?? "";
+    landEmbed
+      .setTitle(`❓ Chance — ${chanceEvMsg.replace(/^.*Chance:\s*/, "").split(" — ")[0] ?? "Card Drawn"}`)
+      .setDescription(
+        rollEvents
+          .filter((e) => e.type !== "dice_rolled" && e.type !== "player_moved")
+          .slice(-4)
+          .map((e) => `• ${e.message}`)
+          .join("\n") || "Resolved!",
       );
   } else {
     const extraEvents = rollEvents

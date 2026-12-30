@@ -429,7 +429,7 @@ export class MonopolySessionManager {
 
       case "create": {
         const mode = (interaction.options.getString("mode") ?? "classic") as GameMode;
-        const useThread = interaction.options.getBoolean("thread") ?? true;
+        const useThread = interaction.options.getBoolean("thread") ?? false;
         const existingInChannel = this.channelToId.get(interaction.channelId);
         if (existingInChannel && !useThread) {
           await interaction.reply({

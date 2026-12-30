@@ -39,7 +39,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     .addBooleanOption((opt) =>
       opt
         .setName("thread")
-        .setDescription("Run the game in a dedicated thread to keep this channel clean (default: true)"),
+        .setDescription("Run the game in a separate thread instead of this channel (default: false)"),
     ) as SlashCommandBuilder;
 
   const joinCmd = new SlashCommandBuilder()
