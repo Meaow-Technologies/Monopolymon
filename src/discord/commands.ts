@@ -133,6 +133,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
   const devCmd = new SlashCommandBuilder()
     .setName("dev")
     .setDescription("Developer-only testing commands")
+    .setDefaultMemberPermissions(0n)
     .addSubcommand((sub) =>
       sub
         .setName("test")
@@ -175,6 +176,11 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
             .setName("thread")
             .setDescription("Start in a separate thread instead of this channel (default: false)"),
         ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("shutdown")
+        .setDescription("Gracefully shut down the bot (developer only)"),
     ) as SlashCommandBuilder;
 
   return [

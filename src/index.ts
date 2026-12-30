@@ -10,7 +10,18 @@ async function main(): Promise<void> {
     intents: [GatewayIntentBits.Guilds],
   });
 
-  const sessions = new MonopolySessionManager(client, themeStore, config.devUserId);
+  let shuttingDown = false;
+  let sessions: MonopolySessionManager;
+  const shutdown = (): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log("Shutting down Monopolymon...");
+    sessions.stop();
+    client.destroy();
+    process.exit(0);
+  };
+
+  sessions = new MonopolySessionManager(client, themeStore, config.devUserId, shutdown);
 
   client.once(Events.ClientReady, (readyClient) => {
     console.log(`Monopolymon logged in as ${readyClient.user.tag} (default theme: ${config.defaultBoardTheme})`);
@@ -21,12 +32,6 @@ async function main(): Promise<void> {
     void sessions.handleInteraction(interaction);
   });
 
-  const shutdown = (): void => {
-    console.log("Shutting down Monopolymon...");
-    sessions.stop();
-    client.destroy();
-    process.exit(0);
-  };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 

@@ -90,12 +90,57 @@ describe("Discord commands & permission checks", () => {
     expect(names).not.toContain("monopoly");
 
     const devCmd = getCommandPayloads().find((c) => c.name === "dev");
-    expect(devCmd?.options?.map((o) => o.name)).toContain("test");
+    expect(devCmd?.default_member_permissions).toBe("0");
+    expect(devCmd?.options?.map((o) => o.name)).toEqual(expect.arrayContaining(["test", "shutdown"]));
 
     expect(isDeveloperUser("123456", "123456")).toBe(true);
     expect(isDeveloperUser("999999", "123456")).toBe(false);
     expect(isDeveloperUser("123456", null)).toBe(false);
     expect(isDeveloperUser("123456", "")).toBe(false);
+  });
+
+  it("restricts /dev shutdown strictly to DISCORD_DEV_ID and invokes shutdown callback", async () => {
+    let shutDownCalls = 0;
+    const manager = new MonopolySessionManager(
+      {} as never,
+      { getThemeId: () => "modern" } as never,
+      "dev-user-1",
+      () => {
+        shutDownCalls++;
+      },
+    );
+
+    const makeCmd = (userId: string) => {
+      let replyPayload: unknown = null;
+      const interaction = {
+        isAutocomplete: () => false,
+        isChatInputCommand: () => true,
+        isButton: () => false,
+        isStringSelectMenu: () => false,
+        isModalSubmit: () => false,
+        isRepliable: () => true,
+        replied: false,
+        deferred: false,
+        commandName: "dev",
+        user: { id: userId },
+        options: { getSubcommand: () => "shutdown" },
+        reply: async (payload: unknown) => {
+          replyPayload = payload;
+        },
+      };
+      return { interaction, getReply: () => replyPayload as { content?: string } | null };
+    };
+
+    const outsider = makeCmd("random-admin");
+    await manager.handleInteraction(outsider.interaction as never);
+    expect(outsider.getReply()?.content).toContain("restricted");
+    expect(shutDownCalls).toBe(0);
+
+    const dev = makeCmd("dev-user-1");
+    await manager.handleInteraction(dev.interaction as never);
+    expect(dev.getReply()?.content).toContain("Shutting down");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(shutDownCalls).toBe(1);
   });
 
   it("renders ephemeral /status with ONLY private menu buttons (no Roll/Buy/End Turn)", () => {

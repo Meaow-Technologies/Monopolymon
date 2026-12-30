@@ -100,16 +100,23 @@ export class MonopolySessionManager {
   private readonly client: Client;
   private readonly themeStore: GuildThemeStore;
   private readonly devUserId: string | null;
+  private readonly onShutdown: (() => void) | null;
   private readonly lobbies = new Map<string, LobbyState>();
   private readonly sessions = new Map<string, ActiveGameSession>();
   private readonly channelToId = new Map<string, string>();
   private nextId = 1;
   private timer: NodeJS.Timeout | null = null;
 
-  constructor(client: Client, themeStore: GuildThemeStore, devUserId: string | null = null) {
+  constructor(
+    client: Client,
+    themeStore: GuildThemeStore,
+    devUserId: string | null = null,
+    onShutdown: (() => void) | null = null,
+  ) {
     this.client = client;
     this.themeStore = themeStore;
     this.devUserId = devUserId;
+    this.onShutdown = onShutdown;
   }
 
   /** Starts the background timer loop (bot turns & turn/auction/debt/pause timeouts). */
@@ -447,6 +454,18 @@ export class MonopolySessionManager {
             content: "⛔ This command is restricted to the bot developer (`DISCORD_DEV_ID`).",
             flags: MessageFlags.Ephemeral,
           });
+          return;
+        }
+        if (sub === "shutdown") {
+          await interaction.reply({
+            content: "🛑 Shutting down Monopolymon...",
+            flags: MessageFlags.Ephemeral,
+          });
+          this.stop();
+          const cb = this.onShutdown;
+          if (cb) {
+            setTimeout(() => cb(), 150);
+          }
           return;
         }
         if (sub === "test") {
