@@ -536,6 +536,58 @@ export function buildAuctionClosedMessage(
   };
 }
 
+/**
+ * Builds a crisp, compact new message for game events (property bought, Casino result,
+ * Jail escape, debt cleared, trade resolved, surrender, etc.) so previous messages are
+ * NEVER overwritten and full game history stays preserved in chat.
+ */
+export function buildActionNoticeMessage(
+  session: ActiveGameSession,
+  events: readonly GameEvent[],
+  includeActionButtons = true,
+): RenderedMessage {
+  const { state } = session;
+  const current = getCurrentPlayer(state);
+  const bought = events.find((e) => e.type === "property_bought");
+  const casino = events.find((e) => e.type === "casino_result");
+  const bankrupt = events.find((e) => e.type === "player_bankrupt");
+  const debtCleared = events.find((e) => e.type === "debt_cleared");
+  const tradeDone = events.find((e) => e.type === "trade_accepted");
+
+  let color = 0x38bdf8;
+  let title = "Game Update";
+  if (bought) {
+    color = 0x10b981;
+    title = "🏢 Property Purchased";
+  } else if (casino) {
+    color = 0xa855f7;
+    title = "🎰 Casino Result";
+  } else if (bankrupt) {
+    color = 0xef4444;
+    title = "💥 Player Eliminated";
+  } else if (debtCleared) {
+    color = 0x10b981;
+    title = "✅ Debt Cleared";
+  } else if (tradeDone) {
+    color = 0x10b981;
+    title = "🤝 Trade Completed";
+  }
+
+  const lines = events.slice(-5).map((e) => `• ${e.message}`);
+  const embed = new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .setDescription(lines.join("\n") || "Action completed.")
+    .setFooter({
+      text: `${current.name} · Cash: ${formatMoney(current.cash)} · Round ${state.round}`,
+    });
+
+  return {
+    embeds: [embed],
+    components: includeActionButtons ? buildActionRows(session) : [],
+  };
+}
+
 function addPhaseField(embed: EmbedBuilder, state: GameState): void {
   const current = getCurrentPlayer(state);
   const p = state.phase;

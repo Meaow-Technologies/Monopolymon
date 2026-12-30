@@ -59,6 +59,7 @@ import { canManageServerTheme, type RuleTopicId } from "./commands.js";
 import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 import {
   ALL_PROPERTIES_TARGET,
+  buildActionNoticeMessage,
   buildAuctionClosedMessage,
   buildAuctionMessage,
   buildCompanyEmbed,
@@ -907,7 +908,8 @@ export class MonopolySessionManager {
             `✅ Upgraded **${comp.name}** to ${formatLevelStars(newLvl)}!`,
           ),
         );
-        await this.updateGameMessage(session);
+        // Post a clean new notice without overwriting previous board/roll history
+        await this.postInfoNotice(session, upgRes.events);
         return;
       }
     } else if (scope === "prop") {
@@ -924,7 +926,12 @@ export class MonopolySessionManager {
         return;
       }
       await interaction.update(buildPropertyDeedMessageView(session, userId, pos));
-      await this.updateGameMessage(session);
+      if (state.phase.kind === "auction") {
+        await this.disableMessageButtons(session.channelId, session.messageId);
+        await this.sendFreshAuctionMessage(session);
+      } else {
+        await this.postInfoNotice(session, propRes.events);
+      }
       return;
     } else if (scope === "tb") {
       const action = parts[2]!;
@@ -1042,7 +1049,12 @@ export class MonopolySessionManager {
           return;
         }
         await interaction.update(buildMortgageMenuView(session, userId));
-        await this.updateGameMessage(session);
+        if (session.state.phase.kind === "auction") {
+          await this.disableMessageButtons(session.channelId, session.messageId);
+          await this.sendFreshAuctionMessage(session);
+        } else {
+          await this.postInfoNotice(session, res.events);
+        }
         return;
       }
 
@@ -1059,7 +1071,12 @@ export class MonopolySessionManager {
           return;
         }
         await interaction.update(buildManagePortfolioView(session, userId));
-        await this.updateGameMessage(session);
+        if (session.state.phase.kind === "auction") {
+          await this.disableMessageButtons(session.channelId, session.messageId);
+          await this.sendFreshAuctionMessage(session);
+        } else {
+          await this.postInfoNotice(session, res.events);
+        }
         return;
       }
 
@@ -1324,12 +1341,23 @@ export class MonopolySessionManager {
     session.auctionMessageId = null;
   }
 
+  /** Posts a lightweight permanent notice message without overwriting or deleting history. */
+  private async postInfoNotice(session: ActiveGameSession, events: ActionResult["events"]): Promise<void> {
+    if (events.length === 0) return;
+    const channel = await this.fetchChannel(session.channelId);
+    if (!channel) return;
+    await (channel.send as (v: RenderedMessage) => Promise<{ id: string }>)(
+      buildActionNoticeMessage(session, events, false),
+    ).catch(() => null);
+  }
+
   /**
-   * Routes human actions to the right message:
-   * - `roll` -> leaves board message intact (clears buttons), sends NEW Roll + Landed Space message!
-   * - `end` / `game_over` -> clears buttons on old message, sends NEW Turn/Board message (pinging next player)!
-   * - `decline` (auction start) -> clears buttons on roll message, sends NEW dedicated Auction message!
-   * - `auc` bid/pass -> updates the dedicated Auction message; when closed, posts fresh Turn/Board message!
+   * Routes human actions to the right message WITHOUT overwriting or deleting game history:
+   * - `roll` / `bus` -> clears old buttons, sends NEW Roll + Landed Space spotlight message!
+   * - `end` / `game_over` -> clears old buttons, sends NEW 2-embed Turn/Board message (pinging next player)!
+   * - `decline` (auction start) -> clears old buttons, sends NEW dedicated Auction message!
+   * - `auc` bid/pass -> updates dedicated Auction message; when closed, posts summary + fresh Turn/Board message!
+   * - `buy`, `casino`, `jailfine`, `jailcard`, `debt`, `trade`, `surrender` -> clears old buttons, sends NEW notice message!
    */
   private async dispatchSessionTransition(
     session: ActiveGameSession,
@@ -1360,26 +1388,24 @@ export class MonopolySessionManager {
       return;
     }
 
-    if (scope === "game" && action === "roll") {
+    if ((scope === "game" && action === "roll") || scope === "bus") {
       await this.disableMessageButtons(session.channelId, session.messageId);
       await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
       return;
     }
 
-    if (scope === "bus" || (scope === "game" && action === "end") || newPhase === "game_over") {
+    if ((scope === "game" && action === "end") || newPhase === "game_over") {
       await this.disableMessageButtons(session.channelId, session.messageId);
-      if (scope === "bus") {
-        await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
-      } else {
-        await this.sendFreshGameMessage(session, buildGameView(session, nowMs));
-      }
+      await this.sendFreshGameMessage(session, buildGameView(session, nowMs));
       return;
     }
 
-    await this.updateGameMessage(session);
+    // Never overwrite Roll/Landed/Buy/Casino/Jail/Debt/Trade messages — preserve history and send a new message!
+    await this.disableMessageButtons(session.channelId, session.messageId);
+    await this.sendFreshGameMessage(session, buildActionNoticeMessage(session, res.events, true));
   }
 
-  /** Routes bot/timer transitions using the exact same crisp multi-message layout. */
+  /** Routes bot/timer transitions using the exact same history-preserving message flow. */
   private async dispatchBotOrTimerTransition(
     session: ActiveGameSession,
     prevPhase: string,
@@ -1420,7 +1446,9 @@ export class MonopolySessionManager {
       return;
     }
 
-    await this.updateGameMessage(session);
+    // Preserve previous Roll / Landed message (e.g., when a bot buys a property!) — post a new notice message
+    await this.disableMessageButtons(session.channelId, session.messageId);
+    await this.sendFreshGameMessage(session, buildActionNoticeMessage(session, res.events, true));
   }
 
   private async updateGameMessage(session: ActiveGameSession): Promise<void> {
