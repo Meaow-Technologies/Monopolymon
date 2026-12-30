@@ -11,7 +11,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
-import { BOARD_SPACES, createGame, createSeededRng, type SpeedDieFace } from "../dist/engine/index.js";
+import { BOARD_SPACES, createGame, createSeededRng, type SpeedDieFace } from "../src/engine/index.js";
 import {
   BOARD_THEME_IDS,
   drawBranchIcon,
@@ -27,7 +27,7 @@ import {
   renderDiceRollPng,
   renderSpaceCardPng,
   type BoardTheme,
-} from "../dist/render/index.js";
+} from "../src/render/index.js";
 
 ensureFontsRegistered();
 const ASSETS_ROOT = "assets";

@@ -8,7 +8,7 @@ import {
   runBotStep,
   type GameMode,
   type PlayerCreateInput,
-} from "../dist/engine/index.js";
+} from "../src/engine/index.js";
 
 const MODES: Array<{ mode: GameMode; players: PlayerCreateInput[]; runs: number }> = [
   {
