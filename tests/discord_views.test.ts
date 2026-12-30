@@ -2,6 +2,7 @@ import { PermissionFlagsBits } from "discord.js";
 import { describe, expect, it } from "vitest";
 import {
   ALL_PROPERTIES_TARGET,
+  buildAuctionMessage,
   buildCompanyEmbed,
   buildGameView,
   buildLobbyView,
@@ -9,6 +10,7 @@ import {
   buildPropertiesDropdownView,
   buildPropertyDeedMessageView,
   buildRentCalcEmbed,
+  buildRollLandingMessage,
   buildRulesEmbed,
   buildStatusView,
   buildUpgradeMenuView,
@@ -24,6 +26,7 @@ import {
   getCompany,
   getSetCompletionTips,
   getUpgradableProperties,
+  rollDice,
 } from "../src/engine/index.js";
 import { renderDeedCardPng } from "../src/render/index.js";
 
@@ -44,6 +47,7 @@ function makeSession(mode: "classic" | "speed" = "classic"): ActiveGameSession {
     guildId: "guild-1",
     channelId: "chan-1",
     messageId: "msg-1",
+    auctionMessageId: null,
     hostId: "u1",
     state,
     themeId: "modern",
@@ -128,12 +132,14 @@ describe("Discord commands & permission checks", () => {
     );
     expect(noUpgradeLabels.some((l) => l?.startsWith("Upgrade"))).toBe(false);
 
-    // Give u1 Lidl (#1) only -> tip for Walmart (#3) appears!
+    // Give u1 Lidl (#1) only -> tip for Walmart (#3) appears in Players embed footer!
     session.state.properties[1]!.ownerId = "u1";
     const tips = getSetCompletionTips(session.state, "u1");
     expect(tips.some((t) => t.groupId === "supermarkets" && t.missingPosition === 3)).toBe(true);
     view = buildGameView(session, 1000);
-    expect(view.embeds[0]!.data.fields?.some((f) => f.name.includes("Set Tips"))).toBe(true);
+    expect(view.embeds).toHaveLength(2); // Embed 1: Players, Embed 2: Board ONLY
+    expect(view.embeds[0]!.data.footer?.text).toContain("Walmart");
+    expect(view.content).toContain("<@u1>"); // active human player pinged!
 
     // Give u1 Walmart (#3) too -> Upgrade (2) button appears on turn!
     session.state.properties[3]!.ownerId = "u1";
@@ -222,6 +228,30 @@ describe("Discord views & component limits", () => {
     for (const row of view.components) {
       expect(row.components.length).toBeLessThanOrEqual(5);
     }
+  });
+
+  it("builds separate Roll + Landed Space message and separate Auction message with pings", () => {
+    const session = makeSession("classic");
+    const rolled = rollDice(session.state, "u1", 1000, createSeededRng(7));
+    expect(rolled.ok).toBe(true);
+
+    const rollMsg = buildRollLandingMessage(session, rolled.events);
+    expect(rollMsg.embeds).toHaveLength(2); // Embed 1: Dice roll, Embed 2: Landed space
+    expect(rollMsg.files).toHaveLength(2); // dice.png + space-X.png
+    expect(rollMsg.content).toContain("<@u1>");
+
+    session.state.phase = { kind: "buy_decision", playerId: "u1", position: 1, price: 600 };
+    declineProperty(session.state, "u1", 1100);
+    const aucMsg = buildAuctionMessage(session);
+    expect(aucMsg.content).toContain("<@u2>"); // pings next bidder!
+    expect(aucMsg.files).toHaveLength(1);
+    expect(aucMsg.components[0]!.toJSON().components.map((c) => ("label" in c ? c.label : ""))).toEqual([
+      "Bid $60",
+      "+$2",
+      "+$10",
+      "+$50",
+      "+$100",
+    ]);
   });
 
   it("renders auction buttons with opening bid + [$2, +$10, +$50, +$100] increments", () => {

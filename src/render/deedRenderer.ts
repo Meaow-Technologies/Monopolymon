@@ -12,11 +12,11 @@ import {
   PROPERTY_GROUPS,
   type GameState,
 } from "../engine/index.js";
+import { drawCompanySymbol } from "./companySymbols.js";
 import {
   drawBranchIcon,
   drawCorporationIcon,
   drawParchmentGrain,
-  drawSectorIcon,
   roundedRectPath,
 } from "./drawHelpers.js";
 import { ensureFontsRegistered } from "./fonts.js";
@@ -101,12 +101,12 @@ export function renderDeedCardPng(
   roundedRectPath(ctx, hx, hy, hw, headerH, theme.id === "modern" ? 14 : 2);
   ctx.stroke();
 
-  // Sector emblem circle
+  // Company emblem circle
   ctx.beginPath();
-  ctx.arc(hx + 44, hy + 44, 24, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(0,0,0,0.22)";
+  ctx.arc(hx + 44, hy + 44, 26, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(0,0,0,0.24)";
   ctx.fill();
-  drawSectorIcon(ctx, company.group, hx + 44, hy + 44, 28, "#FFFFFF");
+  drawCompanySymbol(ctx, company.id, company.group, hx + 44, hy + 44, 32, "#FFFFFF");
 
   // Position & price pill inside header (dynamically sized to text width)
   const badgeText = `#${company.position} · $${company.price.toLocaleString()}`;

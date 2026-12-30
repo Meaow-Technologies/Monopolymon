@@ -26,22 +26,34 @@ import {
   getPlayer,
   getRentTaxRate,
   getSetCompletionTips,
+  getSpace,
   getUnmortgageCost,
   getUpgradableProperties,
   INDUSTRY_MULTIPLIER_BOTH,
   INDUSTRY_MULTIPLIER_ONE,
   isSalaryActive,
   PROPERTY_GROUPS,
+  type ChanceCardId,
   type CompanySpace,
+  type GameEvent,
   type GameState,
 } from "../engine/index.js";
-import { getBoardTheme, renderBoardPng, renderDeedCardPng, type BoardThemeId } from "../render/index.js";
+import {
+  getBoardTheme,
+  renderBoardPng,
+  renderDeedCardPng,
+  renderDiceRollPng,
+  renderSpaceCardPng,
+  type BoardThemeId,
+} from "../render/index.js";
 import type { RuleTopicId } from "./commands.js";
 import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 
 export const TOKEN_EMOJIS = ["◆", "★", "♛", "⬡", "🛡"] as const;
 
 export interface RenderedMessage {
+  content?: string;
+  allowedMentions?: { users: string[] };
   embeds: EmbedBuilder[];
   components: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>>;
   files?: AttachmentBuilder[];
@@ -197,122 +209,266 @@ export function buildCustomRulesModal(lobby: LobbyState): ModalBuilder {
     );
 }
 
-/** Builds the live board PNG + embed + contextual action rows for an active game session. */
+/**
+ * Builds the clean, minimalistic 2-embed Turn/Board message:
+ * - Embed 1: Players list ONLY (balance & number of properties owned)
+ * - Embed 2: Board image ONLY (big, crisp, uncluttered 1600x1600 PNG)
+ * Pings the active human player cleanly in message `content`.
+ */
 export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): RenderedMessage {
   const { state, themeId } = session;
   const pngBuffer = renderBoardPng(themeId, state, nowMs);
   const file = new AttachmentBuilder(pngBuffer, { name: "board.png" });
-
-  const elapsedMin = getActiveElapsedMinutes(state, nowMs);
-  const salaryOn = isSalaryActive(state, nowMs);
-  const taxPct = Math.round(getRentTaxRate(state.rules, elapsedMin) * 100);
   const currentPlayer = getCurrentPlayer(state);
-  const theme = getBoardTheme(themeId);
 
-  const playerSummary = state.players
+  const playerLines = state.players
     .map((p, idx) => {
       const icon = TOKEN_EMOJIS[idx % TOKEN_EMOJIS.length]!;
-      const active = idx === state.currentPlayerIndex && !p.bankrupt && state.phase.kind !== "game_over";
+      const active =
+        idx === state.currentPlayerIndex && !p.bankrupt && state.phase.kind !== "game_over";
       const count = Object.values(state.properties).filter((pr) => pr.ownerId === p.id).length;
       const flags = [
-        p.isBot ? "🤖" : "",
+        p.isBot ? "BOT" : "",
         p.team !== null ? `T${p.team + 1}` : "",
         p.inJail ? "JAIL" : "",
-        p.getOutOfJailFreeCards > 0 ? `🎟×${p.getOutOfJailFreeCards}` : "",
         p.bankrupt ? "OUT" : "",
       ]
         .filter(Boolean)
         .join(" · ");
-      const label = active ? `**▶ ${p.name}**` : p.bankrupt ? `~~${p.name}~~` : p.name;
-      return `${icon} ${label} — **${formatMoney(p.cash)}** (${count} co.)${flags ? ` [${flags}]` : ""}`;
+      const name = active ? `**▶ ${p.name}**` : p.bankrupt ? `~~${p.name}~~` : `**${p.name}**`;
+      return `${icon} ${name} — **${formatMoney(p.cash)}** · ${count} prop.${flags ? ` · \`${flags}\`` : ""}`;
     })
     .join("\n");
 
-  const recentEvents = state.events
-    .slice(-6)
-    .map((e) => `• ${e.message}`)
-    .join("\n");
+  const accentColor =
+    state.phase.kind === "game_over"
+      ? 0x10b981
+      : themeId === "vintage"
+        ? 0xc1272d
+        : 0x38bdf8;
 
-  const embedColor =
-    state.phase.kind === "debt"
-      ? 0xef4444
-      : state.phase.kind === "auction"
-        ? 0xf59e0b
-        : state.phase.kind === "game_over"
-          ? 0x10b981
-          : themeId === "vintage"
-            ? 0xb3261e
-            : 0x38bdf8;
-
-  const embed = new EmbedBuilder()
-    .setColor(embedColor)
+  // Embed 1: Players ONLY (clean & minimal)
+  const playersEmbed = new EmbedBuilder()
+    .setColor(accentColor)
     .setTitle(
       state.phase.kind === "game_over"
-        ? `🏆 Game Over — ${state.rules.mode.toUpperCase()}`
-        : `🎲 Monopolymon — ${state.rules.mode.toUpperCase()} · Round ${state.round}`,
+        ? "🏆 Final Standings"
+        : `Round ${state.round} · ${state.rules.mode.toUpperCase()}`,
     )
-    .setImage("attachment://board.png")
-    .addFields(
-      {
-        name: "Players",
-        value: playerSummary || "—",
-        inline: false,
-      },
-      {
-        name: "Economy",
-        value: `Salary: **${salaryOn ? "ON" : "OFF"}** · Tax: **${taxPct}%** · Jackpot: **${formatMoney(state.casinoJackpot)}**`,
-        inline: true,
-      },
-      {
-        name: "Board Theme",
-        value: `**${theme.displayName}**`,
-        inline: true,
-      },
-    );
+    .setDescription(playerLines || "—");
 
-  if (state.paused) {
+  if (state.phase.kind === "game_over") {
+    addPhaseField(playersEmbed, state);
+  } else if (state.paused) {
     const needed = state.players.filter((p) => !p.bankrupt && !p.isBot);
-    embed.addFields({
-      name: "⏸ Game Paused",
-      value: `Waiting for resume confirmation (${state.resumeConfirmations.length}/${needed.length}).`,
-      inline: false,
+    playersEmbed.setFooter({
+      text: `⏸ Paused (${state.resumeConfirmations.length}/${needed.length} ready to resume)`,
     });
   } else if (state.pauseVote) {
-    embed.addFields({
-      name: "⏸ Pause Vote",
-      value: `${getPlayer(state, state.pauseVote.requestedBy)?.name ?? "A player"} requested a pause — ends ${relativeTimestamp(state.pauseVote.deadlineMs)}.`,
-      inline: false,
-    });
-  }
-
-  addPhaseField(embed, state);
-
-  // Set-completion tips for the active player when 1 company away from a monopoly/set
-  if (state.phase.kind !== "game_over") {
+    playersEmbed.setFooter({ text: "⏸ Pause vote in progress" });
+  } else {
     const tips = getSetCompletionTips(state, currentPlayer.id);
     if (tips.length > 0) {
-      embed.addFields({
-        name: `💡 Set Tips for ${currentPlayer.name}`,
-        value: tips
-          .slice(0, 3)
-          .map((t) => `• ${t.message}`)
-          .join("\n")
-          .slice(0, 1024),
-        inline: false,
+      playersEmbed.setFooter({
+        text: `💡 Tip: ${currentPlayer.name} needs ${tips[0]!.missingName} (#${tips[0]!.missingPosition}) to complete ${tips[0]!.groupName}!`,
       });
     }
   }
 
-  if (recentEvents) {
-    embed.addFields({
-      name: "Recent Events",
-      value: recentEvents.slice(0, 1024),
-      inline: false,
-    });
-  }
+  // Embed 2: Board image ONLY (big & clear!)
+  const boardEmbed = new EmbedBuilder()
+    .setColor(accentColor)
+    .setImage("attachment://board.png");
+
+  const shouldPing =
+    state.phase.kind !== "game_over" &&
+    !state.paused &&
+    !currentPlayer.isBot &&
+    !currentPlayer.bankrupt;
+
+  const content =
+    state.phase.kind === "game_over"
+      ? "🎉 **Game Over!**"
+      : shouldPing
+        ? `<@${currentPlayer.id}> — it's your turn!`
+        : `**${currentPlayer.name}**'s turn.`;
 
   const components = buildActionRows(session);
-  return { embeds: [embed], components, files: [file] };
+  return {
+    content,
+    allowedMentions: { users: shouldPing ? [currentPlayer.id] : [] },
+    embeds: [playersEmbed, boardEmbed],
+    components,
+    files: [file],
+  };
+}
+
+/**
+ * Builds the NEW separate Roll + Landed Space message (never edits the previous board message!):
+ * - Embed 1: Dice roll result + dice banner PNG
+ * - Embed 2: Detailed landed space card + bespoke space PNG (company deed, GO, Jail, Casino, Tax, Chance)
+ * Includes contextual action buttons (Buy/Decline, Casino, BUS, Triple, Debt, End Turn/Roll Again).
+ */
+export function buildRollLandingMessage(
+  session: ActiveGameSession,
+  rollEvents: readonly GameEvent[],
+): RenderedMessage {
+  const { state, themeId } = session;
+  const current = getCurrentPlayer(state);
+  const files: AttachmentBuilder[] = [];
+  const embeds: EmbedBuilder[] = [];
+
+  // Embed 1: What they rolled
+  const rollEmbed = new EmbedBuilder()
+    .setColor(themeId === "vintage" ? 0xc1272d : 0x38bdf8)
+    .setTitle(`🎲 ${current.name} rolled`);
+
+  if (state.lastRoll) {
+    const rollPng = renderDiceRollPng(themeId, state.lastRoll, current.name);
+    files.push(new AttachmentBuilder(rollPng, { name: "dice.png" }));
+    rollEmbed.setImage("attachment://dice.png");
+
+    const parts = [`**${state.lastRoll.die1} + ${state.lastRoll.die2}**`];
+    if (state.lastRoll.speedDie) {
+      parts.push(`Speed **[${state.lastRoll.speedDie.toUpperCase()}]**`);
+    }
+    const tags = [
+      state.lastRoll.isTriple ? "TRIPLE!" : "",
+      state.lastRoll.isDoubles ? "DOUBLES!" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    rollEmbed.setDescription(`${parts.join(" + ")} = **${state.lastRoll.total}**${tags ? ` — *${tags}*` : ""}`);
+  } else {
+    rollEmbed.setDescription(`${current.name} moved to **#${current.position}**.`);
+  }
+  embeds.push(rollEmbed);
+
+  // Determine exact space & drawn Chance card (if any) from this action's events
+  const chanceEv = rollEvents.find((e) => e.type === "chance_drawn");
+  const chanceCardId = chanceEv?.data?.["cardId"] as ChanceCardId | undefined;
+  const landedPos = current.position;
+  const space = getSpace(landedPos);
+
+  const spacePng = renderSpaceCardPng(themeId, landedPos, {
+    state,
+    ...(chanceCardId ? { chanceCardId } : {}),
+  });
+  files.push(new AttachmentBuilder(spacePng, { name: `space-${landedPos}.png` }));
+
+  // Embed 2: Detailed landed space card
+  const spaceColor =
+    space.kind === "company"
+      ? parseHexColor(PROPERTY_GROUPS[space.group].hexColor)
+      : space.kind === "go"
+        ? 0x10b981
+        : space.kind === "casino"
+          ? 0xa855f7
+          : space.kind === "chance"
+            ? 0xf59e0b
+            : 0xf43f5e;
+
+  const summaryLines = rollEvents
+    .filter((e) => e.type !== "dice_rolled" && e.type !== "player_moved")
+    .slice(-4)
+    .map((e) => `• ${e.message}`);
+
+  const landEmbed = new EmbedBuilder()
+    .setColor(spaceColor)
+    .setTitle(`📍 Landed on ${space.name} (#${space.position})`)
+    .setImage(`attachment://space-${landedPos}.png`);
+
+  if (space.kind === "company") {
+    const prop = state.properties[space.position]!;
+    const owner = prop.ownerId ? getPlayer(state, prop.ownerId) : undefined;
+    const ownerLine = owner ? `Owner: **${owner.name}**` : `**Unowned** · Price: **${formatMoney(space.price)}**`;
+    const descParts = [ownerLine, ...summaryLines];
+    landEmbed.setDescription(descParts.join("\n"));
+  } else if (summaryLines.length > 0) {
+    landEmbed.setDescription(summaryLines.join("\n"));
+  }
+
+  embeds.push(landEmbed);
+
+  const shouldPing = !current.isBot && !current.bankrupt && state.phase.kind !== "game_over";
+  return {
+    content: shouldPing
+      ? `<@${current.id}> landed on **${space.name}**!`
+      : `**${current.name}** landed on **${space.name}**.`,
+    allowedMentions: { users: shouldPing ? [current.id] : [] },
+    embeds,
+    components: buildActionRows(session),
+    files,
+  };
+}
+
+/**
+ * Builds the BRAND-NEW dedicated Auction message (separate from board & roll messages!).
+ * Pings the current human bidder in turn order.
+ */
+export function buildAuctionMessage(session: ActiveGameSession): RenderedMessage {
+  const { state, id, themeId } = session;
+  if (state.phase.kind !== "auction") {
+    return {
+      embeds: [new EmbedBuilder().setColor(0x64748b).setTitle("🔨 Auction closed")],
+      components: [],
+    };
+  }
+
+  const auction = state.phase;
+  const company = getCompany(auction.position);
+  const bidderId = auction.eligibleOrder[auction.currentBidderIndex];
+  const bidder = bidderId ? getPlayer(state, bidderId) : undefined;
+  const leader = auction.highestBidderId ? getPlayer(state, auction.highestBidderId) : undefined;
+  const queueText = auction.eligibleOrder.map((pid) => getPlayer(state, pid)?.name ?? pid).join(" → ");
+
+  const deedPng = renderDeedCardPng(themeId, auction.position, state);
+  const file = new AttachmentBuilder(deedPng, { name: `auction-${company.id}.png` });
+
+  const embed = new EmbedBuilder()
+    .setColor(0xf59e0b)
+    .setTitle(`🔨 Auction: ${company.name} (#${company.position})`)
+    .setImage(`attachment://auction-${company.id}.png`)
+    .setDescription(
+      [
+        `Listed: **${formatMoney(company.price)}** · Opening: **${formatMoney(auction.openingBid)}** *(90% off)*`,
+        `Current bid: **${formatMoney(auction.currentBid)}**${leader ? ` by **${leader.name}**` : " *(no bids yet)*"}`,
+        `Next bidder: **${bidder?.name ?? "—"}** · Timeout ${relativeTimestamp(auction.deadlineMs)}`,
+        `Order: ${queueText || "—"}`,
+      ].join("\n"),
+    );
+
+  const shouldPing = Boolean(bidder && !bidder.isBot);
+  return {
+    content: shouldPing
+      ? `<@${bidder!.id}> — your turn to bid on **${company.name}**!`
+      : `🔨 Auction started for **${company.name}**!`,
+    allowedMentions: { users: shouldPing ? [bidder!.id] : [] },
+    embeds: [embed],
+    components: buildActionRows(session),
+    files: [file],
+  };
+}
+
+/** Builds a clean minimal closed-auction summary embed to replace buttons once an auction ends. */
+export function buildAuctionClosedMessage(
+  session: ActiveGameSession,
+  position: number,
+  resultText: string,
+): RenderedMessage {
+  const company = getCompany(position);
+  return {
+    content: "",
+    allowedMentions: { users: [] },
+    embeds: [
+      new EmbedBuilder()
+        .setColor(0x10b981)
+        .setTitle(`🔨 Auction Ended: ${company.name} (#${company.position})`)
+        .setDescription(resultText),
+    ],
+    components: [],
+    files: [],
+  };
 }
 
 function addPhaseField(embed: EmbedBuilder, state: GameState): void {
@@ -795,14 +951,20 @@ export function buildStatusView(
   const full = buildGameView(session, nowMs);
   const viewer = getPlayer(session.state, viewerId);
   const embed = full.embeds[0]!;
-  // Replace active-player tips with personalized viewer tips on /status
-  const filteredFields = (embed.data.fields ?? []).filter(
-    (f) => !f.name.startsWith("💡 Set Tips"),
-  );
+  const elapsedMin = getActiveElapsedMinutes(session.state, nowMs);
+  const salaryOn = isSalaryActive(session.state, nowMs);
+  const taxPct = Math.round(getRentTaxRate(session.state.rules, elapsedMin) * 100);
+
+  embed.setFooter({
+    text: viewer
+      ? `Private view · Cash ${formatMoney(viewer.cash)} · Salary ${salaryOn ? "ON" : "OFF"} · Tax ${taxPct}% · Jackpot ${formatMoney(session.state.casinoJackpot)}`
+      : `Spectator view · Salary ${salaryOn ? "ON" : "OFF"} · Tax ${taxPct}%`,
+  });
+
   if (viewer && !viewer.bankrupt && session.state.phase.kind !== "game_over") {
     const viewerTips = getSetCompletionTips(session.state, viewer.id);
     if (viewerTips.length > 0) {
-      filteredFields.push({
+      embed.addFields({
         name: "💡 Your Set Tips",
         value: viewerTips
           .slice(0, 3)
@@ -812,14 +974,6 @@ export function buildStatusView(
         inline: false,
       });
     }
-  }
-  embed.setFields(filteredFields);
-  if (viewer) {
-    embed.setFooter({
-      text: `Private view for ${viewer.name} · Cash: ${formatMoney(viewer.cash)} · Use the buttons below for private menus`,
-    });
-  } else {
-    embed.setFooter({ text: "Private spectator view of the live game" });
   }
 
   const { id } = session;

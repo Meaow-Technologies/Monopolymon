@@ -59,6 +59,8 @@ import { canManageServerTheme, type RuleTopicId } from "./commands.js";
 import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 import {
   ALL_PROPERTIES_TARGET,
+  buildAuctionClosedMessage,
+  buildAuctionMessage,
   buildCompanyEmbed,
   buildCustomRulesModal,
   buildGameView,
@@ -68,10 +70,12 @@ import {
   buildPropertiesDropdownView,
   buildPropertyDeedMessageView,
   buildRentCalcEmbed,
+  buildRollLandingMessage,
   buildRulesEmbed,
   buildStatusView,
   buildTradeBuilderView,
   buildUpgradeMenuView,
+  type RenderedMessage,
 } from "./views.js";
 
 const BOT_STEP_INTERVAL_MS = 1200;
@@ -488,8 +492,8 @@ export class MonopolySessionManager {
 
         const view = buildLobbyView(lobby, themeId);
         if (targetChannel.id === interaction.channelId) {
-          const msg = await interaction.reply({ ...view, fetchReply: true });
-          lobby.messageId = msg.id;
+          const response = await interaction.reply({ ...view, withResponse: true });
+          lobby.messageId = response.resource?.message?.id ?? null;
         } else {
           const msg = await targetChannel.send(view);
           lobby.messageId = msg.id;
@@ -703,6 +707,7 @@ export class MonopolySessionManager {
           guildId: lobby.guildId,
           channelId: lobby.channelId,
           messageId: interaction.message.id,
+          auctionMessageId: null,
           hostId: lobby.hostId,
           state,
           themeId,
@@ -716,8 +721,12 @@ export class MonopolySessionManager {
         this.sessions.set(session.id, session);
         this.channelToId.set(session.channelId, session.id);
 
-        const view = buildGameView(session);
-        await interaction.editReply(view);
+        await interaction.editReply({
+          content: `🎮 **${lobby.mode.toUpperCase()}** game started!`,
+          embeds: [],
+          components: [],
+        });
+        await this.sendFreshGameMessage(session, buildGameView(session));
         return;
       }
     }
@@ -973,7 +982,7 @@ export class MonopolySessionManager {
     }
 
     await interaction.deferUpdate();
-    await interaction.editReply(buildGameView(session, nowMs));
+    await this.dispatchSessionTransition(session, scope, parts[2] ?? "", res, nowMs);
     this.cleanupIfEnded(session);
   }
 
@@ -1001,7 +1010,8 @@ export class MonopolySessionManager {
           return;
         }
         await interaction.deferUpdate();
-        await interaction.editReply(buildGameView(session, nowMs));
+        await this.disableMessageButtons(session.channelId, session.messageId);
+        await this.sendFreshGameMessage(session, buildRollLandingMessage(session, res.events));
         return;
       }
 
@@ -1155,22 +1165,27 @@ export class MonopolySessionManager {
         let changed = false;
 
         // 1. Check timers (turn, auction 20s, debt 60s, pause vote 30s)
+        const prevPhase = session.state.phase.kind;
+        const prevAucPos = session.state.phase.kind === "auction" ? session.state.phase.position : null;
         const timeoutRes = handleTimeout(session.state, nowMs);
         if (timeoutRes.events.length > 0) {
           changed = true;
+          await this.dispatchBotOrTimerTransition(session, prevPhase, prevAucPos, timeoutRes, nowMs);
         }
 
         // 2. Step AI bot if it's currently a bot's turn/bid/debt
         if (!changed && nowMs - session.lastBotStepAtMs >= BOT_STEP_INTERVAL_MS) {
+          const bPrevPhase = session.state.phase.kind;
+          const bPrevAucPos = session.state.phase.kind === "auction" ? session.state.phase.position : null;
           const botRes = runBotStep(session.state, nowMs);
           if (botRes) {
             session.lastBotStepAtMs = nowMs;
             changed = true;
+            await this.dispatchBotOrTimerTransition(session, bPrevPhase, bPrevAucPos, botRes, nowMs);
           }
         }
 
         if (changed) {
-          await this.updateGameMessage(session);
           this.cleanupIfEnded(session);
         }
       });
@@ -1231,6 +1246,181 @@ export class MonopolySessionManager {
     if (!msg) return;
     const themeId = this.themeStore.getThemeId(lobby.guildId);
     await msg.edit(buildLobbyView(lobby, themeId)).catch(() => {});
+  }
+
+  private async fetchChannel(channelId: string): Promise<(TextBasedChannel & { send: Function }) | null> {
+    const channel = await this.client.channels.fetch(channelId).catch(() => null);
+    if (!channel || !channel.isTextBased() || !("send" in channel)) return null;
+    return channel as TextBasedChannel & { send: Function };
+  }
+
+  /** Strips interactive buttons from a previous message (keeps history intact & clean). */
+  private async disableMessageButtons(channelId: string, messageId: string | null): Promise<void> {
+    if (!messageId) return;
+    const channel = await this.fetchChannel(channelId);
+    if (!channel) return;
+    const msg = await channel.messages.fetch(messageId).catch(() => null);
+    if (!msg) return;
+    await msg.edit({ components: [] }).catch(() => {});
+  }
+
+  /** Sends a fresh message for a game turn/roll/auction and records its ID. */
+  private async sendFreshGameMessage(session: ActiveGameSession, view: RenderedMessage): Promise<void> {
+    const channel = await this.fetchChannel(session.channelId);
+    if (!channel) return;
+    const msg = await (channel.send as (v: RenderedMessage) => Promise<{ id: string }>)(view).catch(() => null);
+    if (msg) {
+      session.messageId = msg.id;
+    }
+  }
+
+  /** Sends a dedicated fresh Auction message and stores `auctionMessageId`. */
+  private async sendFreshAuctionMessage(session: ActiveGameSession): Promise<void> {
+    const channel = await this.fetchChannel(session.channelId);
+    if (!channel) return;
+    const msg = await (channel.send as (v: RenderedMessage) => Promise<{ id: string }>)(
+      buildAuctionMessage(session),
+    ).catch(() => null);
+    if (msg) {
+      session.auctionMessageId = msg.id;
+    }
+  }
+
+  /** Updates the dedicated Auction message in place. */
+  private async updateAuctionMessage(session: ActiveGameSession): Promise<void> {
+    if (!session.auctionMessageId) {
+      await this.sendFreshAuctionMessage(session);
+      return;
+    }
+    const channel = await this.fetchChannel(session.channelId);
+    if (!channel) return;
+    const msg = await channel.messages.fetch(session.auctionMessageId).catch(() => null);
+    if (!msg) {
+      await this.sendFreshAuctionMessage(session);
+      return;
+    }
+    await msg.edit(buildAuctionMessage(session)).catch(() => {});
+  }
+
+  /** Closes the dedicated Auction message with a clean summary and removes buttons. */
+  private async closeAuctionMessage(
+    session: ActiveGameSession,
+    position: number,
+    res: ActionResult,
+  ): Promise<void> {
+    if (!session.auctionMessageId) return;
+    const summaryEv =
+      res.events.find((e) => e.type === "auction_won") ??
+      res.events.find((e) => e.type === "auction_unsold");
+    const channel = await this.fetchChannel(session.channelId);
+    if (channel) {
+      const msg = await channel.messages.fetch(session.auctionMessageId).catch(() => null);
+      if (msg) {
+        await msg
+          .edit(buildAuctionClosedMessage(session, position, summaryEv?.message ?? "Auction finished."))
+          .catch(() => {});
+      }
+    }
+    session.auctionMessageId = null;
+  }
+
+  /**
+   * Routes human actions to the right message:
+   * - `roll` -> leaves board message intact (clears buttons), sends NEW Roll + Landed Space message!
+   * - `end` / `game_over` -> clears buttons on old message, sends NEW Turn/Board message (pinging next player)!
+   * - `decline` (auction start) -> clears buttons on roll message, sends NEW dedicated Auction message!
+   * - `auc` bid/pass -> updates the dedicated Auction message; when closed, posts fresh Turn/Board message!
+   */
+  private async dispatchSessionTransition(
+    session: ActiveGameSession,
+    scope: string,
+    action: string,
+    res: ActionResult,
+    nowMs: number,
+  ): Promise<void> {
+    const newPhase = session.state.phase.kind;
+
+    if (scope === "auc") {
+      if (newPhase === "auction") {
+        await this.updateAuctionMessage(session);
+      } else {
+        const closedPos =
+          (res.events.find((e) => e.type === "auction_won" || e.type === "auction_unsold")?.data?.["position"] as
+            | number
+            | undefined) ?? 0;
+        await this.closeAuctionMessage(session, closedPos, res);
+        await this.sendFreshGameMessage(session, buildGameView(session, nowMs));
+      }
+      return;
+    }
+
+    if (newPhase === "auction") {
+      await this.disableMessageButtons(session.channelId, session.messageId);
+      await this.sendFreshAuctionMessage(session);
+      return;
+    }
+
+    if (scope === "game" && action === "roll") {
+      await this.disableMessageButtons(session.channelId, session.messageId);
+      await this.sendFreshGameMessage(session, buildRollLandingMessage(session, res.events));
+      return;
+    }
+
+    if (scope === "bus" || (scope === "game" && action === "end") || newPhase === "game_over") {
+      await this.disableMessageButtons(session.channelId, session.messageId);
+      if (scope === "bus") {
+        await this.sendFreshGameMessage(session, buildRollLandingMessage(session, res.events));
+      } else {
+        await this.sendFreshGameMessage(session, buildGameView(session, nowMs));
+      }
+      return;
+    }
+
+    await this.updateGameMessage(session);
+  }
+
+  /** Routes bot/timer transitions using the exact same crisp multi-message layout. */
+  private async dispatchBotOrTimerTransition(
+    session: ActiveGameSession,
+    prevPhase: string,
+    prevAucPos: number | null,
+    res: ActionResult,
+    nowMs: number,
+  ): Promise<void> {
+    const newPhase = session.state.phase.kind;
+
+    if (prevPhase === "auction") {
+      if (newPhase === "auction") {
+        await this.updateAuctionMessage(session);
+      } else {
+        await this.closeAuctionMessage(session, prevAucPos ?? 0, res);
+        await this.sendFreshGameMessage(session, buildGameView(session, nowMs));
+      }
+      return;
+    }
+
+    if (newPhase === "auction") {
+      await this.disableMessageButtons(session.channelId, session.messageId);
+      await this.sendFreshAuctionMessage(session);
+      return;
+    }
+
+    const rolled = res.events.some((e) => e.type === "dice_rolled" || e.type === "player_moved");
+    const turnChanged = res.events.some((e) => e.type === "turn_started") || newPhase === "game_over";
+
+    if (rolled) {
+      await this.disableMessageButtons(session.channelId, session.messageId);
+      await this.sendFreshGameMessage(session, buildRollLandingMessage(session, res.events));
+      return;
+    }
+
+    if (turnChanged) {
+      await this.disableMessageButtons(session.channelId, session.messageId);
+      await this.sendFreshGameMessage(session, buildGameView(session, nowMs));
+      return;
+    }
+
+    await this.updateGameMessage(session);
   }
 
   private async updateGameMessage(session: ActiveGameSession): Promise<void> {

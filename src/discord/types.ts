@@ -31,7 +31,10 @@ export interface ActiveGameSession {
   id: string;
   guildId: string | null;
   channelId: string;
+  /** Latest active turn/action message ID. */
   messageId: string | null;
+  /** Dedicated message ID for the currently active auction (if any). */
+  auctionMessageId: string | null;
   hostId: string;
   state: GameState;
   themeId: BoardThemeId;

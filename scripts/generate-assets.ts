@@ -11,7 +11,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
-import { createGame, createSeededRng, type SpeedDieFace } from "../dist/engine/index.js";
+import { BOARD_SPACES, createGame, createSeededRng, type SpeedDieFace } from "../dist/engine/index.js";
 import {
   BOARD_THEME_IDS,
   drawBranchIcon,
@@ -24,6 +24,8 @@ import {
   getBoardTheme,
   renderBoardPng,
   renderDeedCardPng,
+  renderDiceRollPng,
+  renderSpaceCardPng,
   type BoardTheme,
 } from "../dist/render/index.js";
 
@@ -92,7 +94,15 @@ function generateThemePack(theme: BoardTheme): void {
     writeFileSync(join(dir, "chance-card.png"), canvas.toBuffer("image/png"));
   }
 
-  console.log(`Generated complete ${theme.displayName} asset pack -> ${dir}/`);
+  // 7. All 40 board space landing cards (companies + corners + tax + chance)
+  const spacesDir = join(dir, "spaces");
+  ensureDir(spacesDir);
+  for (const space of BOARD_SPACES) {
+    const fname = `space-${String(space.position).padStart(2, "0")}.png`;
+    writeFileSync(join(spacesDir, fname), renderSpaceCardPng(theme, space.position));
+  }
+
+  console.log(`Generated complete ${theme.displayName} asset pack (incl. all 40 space cards) -> ${dir}/`);
 }
 
 function buildShowcaseState() {
@@ -169,4 +179,13 @@ for (const themeId of BOARD_THEME_IDS) {
 writeFileSync(join(previewDir, "deed-modern-tiktok.png"), renderDeedCardPng("modern", 18, showcase));
 writeFileSync(join(previewDir, "deed-vintage-microsoft.png"), renderDeedCardPng("vintage", 39, showcase));
 writeFileSync(join(previewDir, "deed-modern-walmart-mortgaged.png"), renderDeedCardPng("modern", 3, showcase));
-console.log("Generated sample deed card previews -> assets/previews/deed-*.png");
+writeFileSync(
+  join(previewDir, "dice-modern-preview.png"),
+  renderDiceRollPng("modern", { die1: 5, die2: 5, speedDie: "m1", isDoubles: true, isTriple: false, total: 10 }, "Alice"),
+);
+writeFileSync(
+  join(previewDir, "chance-modern-tesla.png"),
+  renderSpaceCardPng("modern", 7, { chanceCardId: "advance_to_tesla" }),
+);
+writeFileSync(join(previewDir, "space-modern-casino.png"), renderSpaceCardPng("modern", 20, { state: showcase }));
+console.log("Generated sample deed/dice/space previews -> assets/previews/");
