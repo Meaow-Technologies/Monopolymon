@@ -6,6 +6,7 @@ import type {
   TradeOfferSide,
 } from "../engine/index.js";
 import type { BoardThemeId } from "../render/index.js";
+import type { PlayerGameStatsDelta } from "./profileStore.js";
 
 export interface LobbyState {
   id: string;
@@ -50,4 +51,8 @@ export interface ActiveGameSession {
   busy: boolean;
   /** Monotonically incremented render counter. */
   renderSeq: number;
+  /** Per-game human stat deltas tracked across every emitted event (immune to 200-event log cap). */
+  statsTracker?: Map<string, PlayerGameStatsDelta>;
+  /** Guards against recording end-of-game XP & achievements more than once. */
+  statsRecorded?: boolean;
 }

@@ -1,10 +1,11 @@
 import { Client, Events, GatewayIntentBits } from "discord.js";
-import { loadBotConfig, MonopolySessionManager } from "./discord/index.js";
+import { loadBotConfig, MonopolySessionManager, PlayerProfileStore } from "./discord/index.js";
 import { GuildThemeStore } from "./render/index.js";
 
 async function main(): Promise<void> {
   const config = loadBotConfig({ requireToken: true });
   const themeStore = new GuildThemeStore(config.themeStorePath, config.defaultBoardTheme);
+  const profileStore = new PlayerProfileStore(config.profileStorePath);
 
   const client = new Client({
     intents: [GatewayIntentBits.Guilds],
@@ -21,7 +22,7 @@ async function main(): Promise<void> {
     process.exit(0);
   };
 
-  sessions = new MonopolySessionManager(client, themeStore, config.devUserId, shutdown);
+  sessions = new MonopolySessionManager(client, themeStore, config.devUserId, shutdown, profileStore);
 
   client.once(Events.ClientReady, (readyClient) => {
     console.log(`Monopolymon logged in as ${readyClient.user.tag} (default theme: ${config.defaultBoardTheme})`);

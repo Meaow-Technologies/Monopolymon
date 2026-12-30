@@ -6,7 +6,7 @@ Guide for AI coding agents assisting or making changes in **Monopolymon**.
 
 Monopolymon is an open-source TypeScript Discord bot (`discord.js` v14 + `@napi-rs/canvas`, ESM, Node ≥ 20) reimplementing [monopoly-game.io/en](https://monopoly-game.io/en) with 28 real global companies across 10 industry sectors, a 40-space board, 20+1 Chance cards, a Casino corner mini-game, dynamic anti-stalling economy, Speed Die, AI bots, and dual rendered board themes (`modern` & `vintage`).
 
-- **No meta features:** Do **not** add skins, cases, crafting, upgrader wheels, XP, ranks, or leaderboards.
+- **No cosmetics or loot systems:** Profile stats, XP, levels, win streaks, **12 gameplay achievements**, and `/leaderboard` (`src/discord/profileStore.ts`, persisted to `data/profiles.json`) **are** supported. Do **not** add skins, cases, crafting, upgrader wheels, shops, or cosmetic items.
 - **Custom auction rule (intentional divergence):** Auctions open at **10% of listed price** (90% off), proceed round-robin one bidder at a time with **`+$2`**, **`+$10`**, **`+$50`**, and **`+$100`** increment buttons (plus Custom Bid modal), and exclude the decliner by default (`auctionExcludeDecliner: true`).
 - **Keep `docs/RULES.md` aligned** if you change any core game rule.
 
@@ -41,8 +41,9 @@ Strict layer rules:
 - **Lobby repost rule:** Every join/leave (via `/join`, `/leave`, or lobby buttons) deletes the previous lobby message and posts a fresh one at the bottom.
 - **Player mentions:** Use `formatPlayerMention(player)` in `src/discord/views.ts` (`<@id>` for humans, `**name**` for bots) in player lists, auction queues, and standings. Always pass controlled `allowedMentions` so only the active turn's player/bidder actually gets pinged (`{ users: [] }` for lobbies and `/status`). Use plain `player.name` in embed titles, footers, and select menu options (Discord does not render `<@id>` there).
 - **Never use `fetchReply`:** It is deprecated in `discord.js` v14. Always pass `withResponse: true` and read `response.resource?.message?.id`.
-- **Slash command prefixes:** Commands are flat top-level commands (`/create`, `/join`, `/leave`, `/status`, `/trade`, `/properties`, `/mortgage`, `/theme`, `/company`, `/calc`, `/rules`, `/stop`, `/help`, `/dev test`, `/dev shutdown`) — do **not** re-introduce a `/monopoly` prefix.
+- **Slash command prefixes:** Commands are flat top-level commands (`/create`, `/join`, `/leave`, `/status`, `/trade`, `/properties`, `/mortgage`, `/theme`, `/company`, `/calc`, `/rules`, `/stop`, `/help`, `/profile`, `/achievements`, `/leaderboard`, `/dev test`, `/dev shutdown`) — do **not** re-introduce a `/monopoly` prefix.
 - **Developer-only commands:** `/dev` has `.setDefaultMemberPermissions(0n)` (hides it from non-admins in servers) and enforces `isDeveloperUser(interaction.user.id, this.devUserId)` against `DISCORD_DEV_ID`.
+- **Profile tracking (`src/discord/profileStore.ts`):** Track human-only action deltas per session via `recordSessionEvents(session, events)` (immune to the 200-event rolling log cap) and finalize strictly once in `cleanupIfEnded` using `session.statsRecorded`. Never award XP or record profiles for bots.
 
 ### Concurrency & Component Limits
 - **Do not block read-only ephemeral menus on `session.busy`:** `tick()` runs every 1s (4s timer edits + 1.2s bot steps + PNG renders). Read-only menus (`game:props`, `game:props_all`, `game:manage`, `game:mortmenu`, `game:trade`, `upg:open`, `mgr:menu`, `mgr:back`, `auc:custom`, `tb:cash`, and `prop:owner` / `prop:select`) must bypass `withSessionLock` so they always respond immediately.

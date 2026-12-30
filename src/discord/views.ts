@@ -48,6 +48,13 @@ import {
   type BoardThemeId,
 } from "../render/index.js";
 import type { RuleTopicId } from "./commands.js";
+import {
+  ACHIEVEMENTS,
+  computeLevelFromXp,
+  type FinalizedPlayerReward,
+  type LeaderboardSort,
+  type PlayerProfile,
+} from "./profileStore.js";
 import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 
 export const TOKEN_EMOJIS = ["◆", "★", "♛", "⬡", "🛡"] as const;
@@ -2130,4 +2137,151 @@ export function buildRulesEmbed(topic: RuleTopicId = "overview"): EmbedBuilder {
   };
   const info = content[topic];
   return new EmbedBuilder().setColor(0x10b981).setTitle(info.title).setDescription(info.body);
+}
+
+function progressBar(pct: number, blocks = 10): string {
+  const filled = Math.max(0, Math.min(blocks, Math.round((pct / 100) * blocks)));
+  return "▰".repeat(filled) + "▱".repeat(blocks - filled);
+}
+
+/** Builds a clean, non-cosmetic profile embed showing Level, XP, W/L, streaks, and lifetime stats. */
+export function buildProfileEmbed(profile: PlayerProfile, avatarUrl?: string | null): EmbedBuilder {
+  const lvl = computeLevelFromXp(profile.xp);
+  const winRate =
+    profile.gamesPlayed > 0 ? Math.round((profile.wins / profile.gamesPlayed) * 100) : 0;
+  const unlockedCount = Object.keys(profile.unlockedAchievements).length;
+  const modeSummary = [
+    profile.modeWins.classic > 0 ? `Classic: **${profile.modeWins.classic}**` : "",
+    profile.modeWins.speed > 0 ? `Speed: **${profile.modeWins.speed}**` : "",
+    profile.modeWins.showdown > 0 ? `Showdown: **${profile.modeWins.showdown}**` : "",
+    profile.modeWins.team2v2 > 0 ? `2v2: **${profile.modeWins.team2v2}**` : "",
+    profile.modeWins.custom > 0 ? `Custom: **${profile.modeWins.custom}**` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const embed = new EmbedBuilder()
+    .setColor(0x38bdf8)
+    .setTitle(`📊 ${profile.displayName}'s Profile`)
+    .setDescription(
+      [
+        `**Level ${lvl.level}** · **${profile.xp.toLocaleString()} XP** total`,
+        `\`${progressBar(lvl.progressPct)}\` **${lvl.currentLevelXp.toLocaleString()} / ${lvl.nextLevelXp.toLocaleString()} XP** (${lvl.progressPct}%)`,
+        `🏅 Achievements: **${unlockedCount}/${ACHIEVEMENTS.length}**`,
+      ].join("\n"),
+    )
+    .addFields(
+      {
+        name: "Record",
+        value: `**${profile.gamesPlayed}** played · **${profile.wins}W / ${profile.losses}L** (**${winRate}%**)`,
+        inline: true,
+      },
+      {
+        name: "Win Streak",
+        value: `Current: **${profile.winStreak}** · Best: **${profile.bestWinStreak}**`,
+        inline: true,
+      },
+      {
+        name: "Best Net Worth",
+        value: `**${formatMoney(profile.highestNetWorth)}**`,
+        inline: true,
+      },
+      {
+        name: "Board Stats",
+        value: [
+          `Companies bought: **${profile.propertiesBought}**`,
+          `Auctions won: **${profile.auctionsWon}** (${profile.bargainAuctionsWon} bargain)`,
+          `Buildings: **${profile.buildingsBuilt}** (${profile.corporationsBuilt} Corp.)`,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "Economy & Casino",
+        value: [
+          `Rent collected: **${formatMoney(profile.totalRentCollected)}**`,
+          `Rent paid: **${formatMoney(profile.totalRentPaid)}**`,
+          `Trades: **${profile.tradesCompleted}** · Bankruptcies: **${profile.bankruptciesInflicted}** / ${profile.timesBankrupted} self`,
+          `Casino: **${profile.casinoWins}/${profile.casinoPlays}** wins (${profile.casinoJackpots} jackpot)`,
+        ].join("\n"),
+        inline: true,
+      },
+    );
+
+  if (modeSummary) {
+    embed.addFields({ name: "Wins by Mode", value: modeSummary, inline: false });
+  }
+  if (avatarUrl) {
+    embed.setThumbnail(avatarUrl);
+  }
+  return embed;
+}
+
+/** Builds the `/achievements` embed listing unlocked and locked gameplay achievements. */
+export function buildAchievementsEmbed(profile: PlayerProfile): EmbedBuilder {
+  const unlockedCount = Object.keys(profile.unlockedAchievements).length;
+  const lines = ACHIEVEMENTS.map((ach) => {
+    const unlockedAt = profile.unlockedAchievements[ach.id];
+    if (unlockedAt) {
+      return `✅ ${ach.emoji} **${ach.name}** *(+${ach.xpBonus} XP)* — ${ach.description} · <t:${Math.floor(unlockedAt / 1000)}:d>`;
+    }
+    return `🔒 ${ach.emoji} **${ach.name}** *(+${ach.xpBonus} XP)* — ${ach.description}`;
+  });
+
+  return new EmbedBuilder()
+    .setColor(0xf59e0b)
+    .setTitle(`🏅 ${profile.displayName}'s Achievements (${unlockedCount}/${ACHIEVEMENTS.length})`)
+    .setDescription(lines.join("\n"));
+}
+
+/** Builds the `/leaderboard` embed ranking players by XP, wins, or highest net worth. */
+export function buildLeaderboardEmbed(
+  profiles: PlayerProfile[],
+  sort: LeaderboardSort,
+): EmbedBuilder {
+  const label =
+    sort === "wins" ? "Most Wins" : sort === "networth" ? "Highest Net Worth" : "XP & Level";
+
+  if (profiles.length === 0) {
+    return new EmbedBuilder()
+      .setColor(0x64748b)
+      .setTitle(`🏆 Leaderboard — ${label}`)
+      .setDescription("No completed games recorded yet. Finish a match to climb the board!");
+  }
+
+  const lines = profiles.map((p, idx) => {
+    const medal = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`;
+    const lvl = computeLevelFromXp(p.xp).level;
+    const metric =
+      sort === "wins"
+        ? `**${p.wins}W** (${p.losses}L) · Lv ${lvl}`
+        : sort === "networth"
+          ? `**${formatMoney(p.highestNetWorth)}** · Lv ${lvl}`
+          : `**Lv ${lvl}** (${p.xp.toLocaleString()} XP) · ${p.wins}W`;
+    return `${medal} <@${p.userId}> — ${metric}`;
+  });
+
+  return new EmbedBuilder()
+    .setColor(0x10b981)
+    .setTitle(`🏆 Leaderboard — ${label}`)
+    .setDescription(lines.join("\n"));
+}
+
+/** Builds the compact end-of-game XP & Achievements summary embed. */
+export function buildGameRewardsEmbed(rewards: FinalizedPlayerReward[]): EmbedBuilder {
+  const lines = rewards.map((r) => {
+    const levelText =
+      r.newLevel > r.previousLevel
+        ? ` · 🎉 **LEVEL UP! Lv ${r.previousLevel} → Lv ${r.newLevel}**`
+        : ` · Lv ${r.newLevel}`;
+    const achText =
+      r.unlockedAchievements.length > 0
+        ? `\n  ↳ Unlocked: ${r.unlockedAchievements.map((a) => `${a.emoji} **${a.name}** (+${a.xpBonus} XP)`).join(", ")}`
+        : "";
+    return `${r.won ? "🏆" : "🎮"} <@${r.userId}> — **+${r.xpGained} XP**${levelText}${achText}`;
+  });
+
+  return new EmbedBuilder()
+    .setColor(0x10b981)
+    .setTitle("📊 XP & Achievements Earned")
+    .setDescription(lines.join("\n") || "No human players recorded.");
 }

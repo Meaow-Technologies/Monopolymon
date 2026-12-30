@@ -11,7 +11,7 @@ Reimplementing [monopoly-game.io/en](https://monopoly-game.io/en) with 28 global
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?logo=discord&logoColor=white)](https://discord.js.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/Vitest-40%20passing-6E9F18?logo=vitest&logoColor=white)](https://vitest.dev/)
+[![Tests](https://img.shields.io/badge/Vitest-43%20passing-6E9F18?logo=vitest&logoColor=white)](https://vitest.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B.svg)](LICENSE)
 
 [Showcase](#-visual-showcase) · [Features](#-features) · [Modes](#-game-modes) · [Commands](#-slash-commands) · [Quick Start](#-quick-start) · [Architecture](#-architecture) · [AI Agents](#-for-ai-agents)
@@ -52,7 +52,8 @@ Every roll posts a dedicated spotlight image zooming straight onto the landed sp
 | **❓ Chance & 🎰 Casino** | Shuffled **20-card Chance deck** (+ Showdown's 21st *Field Destruction* card) with real discard/reshuffle and non-tradable *Get Out of Jail Free*. Casino corner (`#20`): pick 1–3 numbers (`1–6`), bet `$1,000` for `6×` / `3×` / `2×` + independent `1-in-20` progressive jackpot (`+$500`/bet). |
 | **⏱ Dynamic Economy & UX** | GO salary cutoff + escalating rent tax (`50%` → `99%`). Clean 2-embed board messages, live **4s countdown timers** (content-only edits, zero flicker), `<@user>` mentions in player lists, button-based **Build / Mortgage / Unmortgage** menus, set-completion tips, and **history-preserving messages** (rolls, buys & events are never overwritten). |
 | **🤖 AI Bots** | `easy`, `normal`, and `hard` AI players to fill empty seats or run 100-game headless simulations. |
-| **🧹 Zero Meta Bloat** | Pure board-game focus — intentionally excludes skins, cases, crafting, upgrader wheels, XP, and leaderboards. |
+| **📊 Stats, XP & Achievements** | Automatic human-only XP, progressive levels, win/loss/streak/mode records, lifetime economy & Casino stats, **12 gameplay achievements** with bonus XP, end-of-game reward summaries, and a `/leaderboard` (XP, wins, net worth) persisted to `data/profiles.json`. |
+| **🧹 Zero Cosmetics** | Strictly focused on gameplay & stats — **no skins, cases, crafting, upgrader wheels, shops, or cosmetic items**. |
 
 ---
 
@@ -88,6 +89,9 @@ All commands are flat, clean top-level commands (no `/monopoly` prefix):
 | `/calc <name>` | Quick rent calculator across all building / group levels |
 | `/rules [topic]` | Reference cards for every mechanic & custom auction rule |
 | `/stop` | Stop the active lobby or game in the current channel *(host or moderator)* |
+| `/profile [player]` | View XP, level progress bar, win rate, streaks, mode wins & lifetime stats |
+| `/achievements [player]` | View unlocked & locked gameplay achievements (`12` total, with bonus XP) |
+| `/leaderboard [sort]` | Rank players by **XP & Level**, **Wins**, or **Highest Net Worth** |
 | `/help` | Overview of all commands & gameplay |
 | `/dev test [...]` | Launch an instant AI sandbox match *(hidden from non-admins; `DISCORD_DEV_ID` only)* |
 | `/dev shutdown` | Gracefully shut down the bot *(hidden from non-admins; `DISCORD_DEV_ID` only)* |
@@ -132,7 +136,7 @@ npm start
 ```bash
 npm run typecheck         # Strict tsc --noEmit check
 npm run build             # Compile TypeScript to dist/
-npm test                  # Run Vitest suite (40 tests)
+npm test                  # Run Vitest suite (43 tests)
 npm run simulate          # Run 100 headless AI-vs-AI games across all core modes
 npm run generate:assets   # Regenerate Modern & Vintage PNG packs + previews
 npm run deploy:commands   # Deploy slash commands via Discord REST API
@@ -174,6 +178,7 @@ Monopolymon/
 │   │   └── fonts.ts / drawHelpers.ts / index.ts
 │   └── discord/                 # discord.js v14 adapter
 │       ├── commands.ts          # Slash command definitions & permission guards
+│       ├── profileStore.ts      # Persistent stats, XP, levels & 12 achievements
 │       ├── views.ts             # Embeds, buttons, select menus, modals, live timers
 │       ├── sessionManager.ts    # Game coordinator, bot loop, history-preserving routing
 │       └── config.ts / registerCommands.ts / types.ts / index.ts
@@ -227,7 +232,7 @@ if (state.phase.kind === "buy_decision") {
 AI assistants and automated coding agents working on Monopolymon **must read [`AGENTS.md`](AGENTS.md)** before making changes. It documents:
 
 - Layer boundaries (`src/engine` stays pure and Discord-agnostic)
-- Intentional divergences (10%-open round-robin auctions, no meta features)
+- Intentional divergences (10%-open round-robin auctions, stats/XP/achievements without cosmetics)
 - Discord message-history, `<@id>` mention, lock-bypass, and component-limit rules
 - Rendering readability constraints & NixOS font registration
 - Security rules (`.env`, `data/`, `examples/`) and verification commands
@@ -238,7 +243,7 @@ AI assistants and automated coding agents working on Monopolymon **must read [`A
 
 - [x] **Phase 1:** Pure TypeScript game engine, tests, 100-game simulation verifier, open-source repo setup
 - [x] **Phase 2:** Modern & Vintage visual asset packs, `1600×1600` live renderer, bespoke company emblems, spotlight & deed cards, bot PFP
-- [x] **Phase 3:** `discord.js` v14 bot adapter, 14 flat slash commands + `/dev`, live countdown timers, button-based Build/Mortgage/Unmortgage flows
+- [x] **Phase 3:** `discord.js` v14 bot adapter, 17 flat slash commands + `/dev`, live countdown timers, button-based Build/Mortgage/Unmortgage flows, and persistent profile stats / XP / achievements / leaderboard
 
 ## Contributing
 

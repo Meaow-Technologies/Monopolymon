@@ -61,19 +61,28 @@ import {
   isDeveloperUser,
   type RuleTopicId,
 } from "./commands.js";
+import {
+  applyEventsToSessionStats,
+  type LeaderboardSort,
+  type PlayerProfileStore,
+} from "./profileStore.js";
 import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
 import {
   ALL_PROPERTIES_TARGET,
+  buildAchievementsEmbed,
   buildActionNoticeMessage,
   buildAuctionClosedMessage,
   buildAuctionMessage,
   buildCompanyEmbed,
   buildCustomRulesModal,
+  buildGameRewardsEmbed,
   buildGameView,
+  buildLeaderboardEmbed,
   buildLobbyView,
   buildManagePortfolioView,
   buildMortgageMenuView,
   buildPortfolioActionButtonsView,
+  buildProfileEmbed,
   buildPropertiesDropdownView,
   buildPropertyDeedMessageView,
   buildRentCalcEmbed,
@@ -101,6 +110,7 @@ export class MonopolySessionManager {
   private readonly themeStore: GuildThemeStore;
   private readonly devUserId: string | null;
   private readonly onShutdown: (() => void) | null;
+  private readonly profileStore: PlayerProfileStore | null;
   private readonly lobbies = new Map<string, LobbyState>();
   private readonly sessions = new Map<string, ActiveGameSession>();
   private readonly channelToId = new Map<string, string>();
@@ -112,11 +122,13 @@ export class MonopolySessionManager {
     themeStore: GuildThemeStore,
     devUserId: string | null = null,
     onShutdown: (() => void) | null = null,
+    profileStore: PlayerProfileStore | null = null,
   ) {
     this.client = client;
     this.themeStore = themeStore;
     this.devUserId = devUserId;
     this.onShutdown = onShutdown;
+    this.profileStore = profileStore;
   }
 
   /** Starts the background timer loop (bot turns & turn/auction/debt/pause timeouts). */
@@ -205,10 +217,61 @@ export class MonopolySessionManager {
                 "• `/calc <name>` — Quick rent calculator",
                 "• `/rules [topic]` — Read rules (including custom auctions!)",
                 "• `/stop` — Stop the active lobby/game in this channel",
+                "• `/profile [player]` — View XP, level, win rate & lifetime stats",
+                "• `/achievements [player]` — View unlocked & locked gameplay achievements",
+                "• `/leaderboard [sort]` — Top players by XP, wins, or net worth",
               ].join("\n"),
             ),
           ],
           flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      case "profile": {
+        if (!this.profileStore) {
+          await interaction.reply({ content: "Profile tracking is not configured.", flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const target = interaction.options.getUser("player") ?? interaction.user;
+        const profile = this.profileStore.getProfile(
+          target.id,
+          target.globalName ?? target.username,
+        );
+        await interaction.reply({
+          embeds: [buildProfileEmbed(profile, target.displayAvatarURL())],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+
+      case "achievements": {
+        if (!this.profileStore) {
+          await interaction.reply({ content: "Profile tracking is not configured.", flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const target = interaction.options.getUser("player") ?? interaction.user;
+        const profile = this.profileStore.getProfile(
+          target.id,
+          target.globalName ?? target.username,
+        );
+        await interaction.reply({
+          embeds: [buildAchievementsEmbed(profile)],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+
+      case "leaderboard": {
+        if (!this.profileStore) {
+          await interaction.reply({ content: "Profile tracking is not configured.", flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const sort = (interaction.options.getString("sort") ?? "xp") as LeaderboardSort;
+        const top = this.profileStore.getLeaderboard(sort, 10);
+        await interaction.reply({
+          embeds: [buildLeaderboardEmbed(top, sort)],
+          allowedMentions: { parse: [] },
         });
         return;
       }
@@ -1246,8 +1309,10 @@ export class MonopolySessionManager {
           return;
         }
         await interaction.deferUpdate();
+        this.recordSessionEvents(session, res.events);
         await this.disableMessageButtons(session.channelId, session.messageId);
         await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
+        this.cleanupIfEnded(session);
         return;
       }
 
@@ -1368,6 +1433,7 @@ export class MonopolySessionManager {
           await interaction.reply({ content: `⚠️ ${res.error}`, flags: MessageFlags.Ephemeral });
           return;
         }
+        this.recordSessionEvents(session, res.events);
         await interaction.reply({ content: `✅ Bid placed: $${amount.toLocaleString()}`, flags: MessageFlags.Ephemeral });
         await this.updateGameMessage(session);
         return;
@@ -1450,11 +1516,43 @@ export class MonopolySessionManager {
     }
   }
 
+  private recordSessionEvents(
+    session: ActiveGameSession,
+    events: ActionResult["events"],
+  ): void {
+    if (events.length === 0) return;
+    if (!session.statsTracker) session.statsTracker = new Map();
+    applyEventsToSessionStats(session.statsTracker, session.state, events);
+  }
+
   private cleanupIfEnded(session: ActiveGameSession): void {
-    if (session.state.phase.kind === "game_over") {
-      this.sessions.delete(session.id);
-      this.channelToId.delete(session.channelId);
+    if (session.state.phase.kind !== "game_over") return;
+    if (!session.statsRecorded) {
+      session.statsRecorded = true;
+      if (this.profileStore) {
+        const rewards = this.profileStore.recordGameEnd(
+          session.state,
+          session.statsTracker ?? new Map(),
+        );
+        if (rewards.length > 0) {
+          void this.postRewardsEmbed(session.channelId, rewards);
+        }
+      }
     }
+    this.sessions.delete(session.id);
+    this.channelToId.delete(session.channelId);
+  }
+
+  private async postRewardsEmbed(
+    channelId: string,
+    rewards: ReturnType<PlayerProfileStore["recordGameEnd"]>,
+  ): Promise<void> {
+    const channel = await this.fetchChannel(channelId);
+    if (!channel) return;
+    await (channel.send as (v: unknown) => Promise<unknown>)({
+      embeds: [buildGameRewardsEmbed(rewards)],
+      allowedMentions: { parse: [] },
+    }).catch(() => null);
   }
 
   private async deleteLobbyMessage(lobby: LobbyState): Promise<void> {
@@ -1606,6 +1704,7 @@ export class MonopolySessionManager {
   /** Posts a lightweight permanent notice message without overwriting or deleting history. */
   private async postInfoNotice(session: ActiveGameSession, events: ActionResult["events"]): Promise<void> {
     if (events.length === 0) return;
+    this.recordSessionEvents(session, events);
     const channel = await this.fetchChannel(session.channelId);
     if (!channel) return;
     await (channel.send as (v: RenderedMessage) => Promise<{ id: string }>)(
@@ -1628,6 +1727,7 @@ export class MonopolySessionManager {
     res: ActionResult,
     nowMs: number,
   ): Promise<void> {
+    this.recordSessionEvents(session, res.events);
     const newPhase = session.state.phase.kind;
 
     if (scope === "auc") {
@@ -1675,6 +1775,7 @@ export class MonopolySessionManager {
     res: ActionResult,
     nowMs: number,
   ): Promise<void> {
+    this.recordSessionEvents(session, res.events);
     const newPhase = session.state.phase.kind;
 
     if (prevPhase === "auction") {

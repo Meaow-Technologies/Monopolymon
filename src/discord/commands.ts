@@ -130,6 +130,38 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     .setName("help")
     .setDescription("Quick overview of all Monopolymon commands & gameplay");
 
+  const profileCmd = new SlashCommandBuilder()
+    .setName("profile")
+    .setDescription("View your or another player's XP, level, and gameplay stats")
+    .addUserOption((opt) =>
+      opt
+        .setName("player")
+        .setDescription("Player to inspect (leave empty to view your own profile)"),
+    ) as SlashCommandBuilder;
+
+  const achievementsCmd = new SlashCommandBuilder()
+    .setName("achievements")
+    .setDescription("View unlocked and locked gameplay achievements")
+    .addUserOption((opt) =>
+      opt
+        .setName("player")
+        .setDescription("Player to inspect (leave empty to view your own achievements)"),
+    ) as SlashCommandBuilder;
+
+  const leaderboardCmd = new SlashCommandBuilder()
+    .setName("leaderboard")
+    .setDescription("View top Monopolymon players by XP, wins, or highest net worth")
+    .addStringOption((opt) =>
+      opt
+        .setName("sort")
+        .setDescription("Ranking metric (default: XP / Level)")
+        .addChoices(
+          { name: "XP & Level", value: "xp" },
+          { name: "Wins", value: "wins" },
+          { name: "Highest Net Worth", value: "networth" },
+        ),
+    ) as SlashCommandBuilder;
+
   const devCmd = new SlashCommandBuilder()
     .setName("dev")
     .setDescription("Developer-only testing commands")
@@ -197,6 +229,9 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     rulesCmd,
     stopCmd,
     helpCmd,
+    profileCmd,
+    achievementsCmd,
+    leaderboardCmd,
     devCmd,
   ];
 }

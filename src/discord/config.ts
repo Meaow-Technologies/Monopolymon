@@ -9,6 +9,7 @@ export interface BotConfig {
   devUserId: string | null;
   defaultBoardTheme: BoardThemeId;
   themeStorePath: string;
+  profileStorePath: string;
   logLevel: "debug" | "info" | "warn" | "error";
 }
 
@@ -72,6 +73,7 @@ export function loadBotConfig(options?: { requireToken?: boolean }): BotConfig {
     devUserId: devUserIdRaw || null,
     defaultBoardTheme,
     themeStorePath: resolve(process.cwd(), "data/guild-themes.json"),
+    profileStorePath: resolve(process.cwd(), "data/profiles.json"),
     logLevel,
   };
 }

@@ -67,7 +67,7 @@ function makeSession(mode: "classic" | "speed" = "classic"): ActiveGameSession {
 }
 
 describe("Discord commands & permission checks", () => {
-  it("exports all 14 top-level slash commands including developer-only /dev test", () => {
+  it("exports all 17 top-level slash commands including profile/stats & developer-only /dev", () => {
     const names = getCommandPayloads().map((c) => c.name);
     expect(names).toEqual(
       expect.arrayContaining([
@@ -84,6 +84,9 @@ describe("Discord commands & permission checks", () => {
         "rules",
         "stop",
         "help",
+        "profile",
+        "achievements",
+        "leaderboard",
         "dev",
       ]),
     );
