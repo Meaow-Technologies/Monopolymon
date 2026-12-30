@@ -15,6 +15,8 @@ import {
   buildStatusView,
   buildUpgradeMenuView,
   canManageServerTheme,
+  formatAuctionTimerContent,
+  formatTurnTimerContent,
   getCommandPayloads,
   type ActiveGameSession,
   type LobbyState,
@@ -54,6 +56,7 @@ function makeSession(mode: "classic" | "speed" = "classic"): ActiveGameSession {
     casinoPicks: new Map(),
     tradeDrafts: new Map(),
     lastBotStepAtMs: 0,
+    lastTimerEditAtMs: 0,
     busy: false,
     renderSeq: 0,
   };
@@ -314,5 +317,27 @@ describe("Discord views & component limits", () => {
     expect(buildRentCalcEmbed(getCompany(12)).data.title).toContain("DHL");
     expect(buildRulesEmbed("auctions").data.description).toContain("+$2");
     expect(buildRulesEmbed("auctions").data.description).toContain("10%");
+  });
+
+  it("formats live turn & auction countdown timer lines with progress bar and low-time warning", () => {
+    const session = makeSession("classic");
+    session.state.turnStartedAtMs = 0;
+
+    const plenty = formatTurnTimerContent(session, 15_000, true);
+    expect(plenty).toContain("<@u1>");
+    expect(plenty).toContain("60s");
+    expect(plenty).toContain("⏱");
+    expect(plenty).toContain("<t:75:R>");
+
+    const urgent = formatTurnTimerContent(session, 65_000, true);
+    expect(urgent).toContain("10s");
+    expect(urgent).toContain("⚠️");
+
+    session.state.phase = { kind: "buy_decision", playerId: "u1", position: 1, price: 600 };
+    declineProperty(session.state, "u1", 10_000);
+    const aucTimer = formatAuctionTimerContent(session, 14_000, true);
+    expect(aucTimer).toContain("<@u2>");
+    expect(aucTimer).toContain("16s");
+    expect(aucTimer).toContain("Lidl");
   });
 });

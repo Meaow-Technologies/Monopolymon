@@ -44,6 +44,8 @@ export interface ActiveGameSession {
   tradeDrafts: Map<string, TradeDraft>;
   /** Timestamp of last bot action for readable pacing in Discord. */
   lastBotStepAtMs: number;
+  /** Timestamp of last lightweight content-only countdown timer edit (every 4s). */
+  lastTimerEditAtMs: number;
   /** Serialization lock to prevent concurrent state mutations from rapid button clicks. */
   busy: boolean;
   /** Monotonically incremented render counter. */

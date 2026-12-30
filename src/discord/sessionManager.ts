@@ -76,10 +76,13 @@ import {
   buildStatusView,
   buildTradeBuilderView,
   buildUpgradeMenuView,
+  formatAuctionTimerContent,
+  formatTurnTimerContent,
   type RenderedMessage,
 } from "./views.js";
 
 const BOT_STEP_INTERVAL_MS = 1200;
+const TIMER_EDIT_INTERVAL_MS = 4000;
 const TICK_INTERVAL_MS = 1000;
 
 /**
@@ -715,6 +718,7 @@ export class MonopolySessionManager {
           casinoPicks: new Map(),
           tradeDrafts: new Map(),
           lastBotStepAtMs: 0,
+          lastTimerEditAtMs: Date.now(),
           busy: false,
           renderSeq: 0,
         };
@@ -1203,7 +1207,12 @@ export class MonopolySessionManager {
         }
 
         if (changed) {
+          session.lastTimerEditAtMs = nowMs;
           this.cleanupIfEnded(session);
+        } else if (!session.state.paused && nowMs - session.lastTimerEditAtMs >= TIMER_EDIT_INTERVAL_MS) {
+          // Lightweight content-only edit every 4s (never re-uploads PNGs, never re-pings users)
+          session.lastTimerEditAtMs = nowMs;
+          await this.refreshTimerLine(session, nowMs);
         }
       });
     }
@@ -1271,6 +1280,35 @@ export class MonopolySessionManager {
     return channel as TextBasedChannel & { send: Function };
   }
 
+  /**
+   * Edits only the `content` line of the active turn or auction message every 4s
+   * to keep the countdown seconds & progress bar ticking smoothly with zero image flicker.
+   */
+  private async refreshTimerLine(session: ActiveGameSession, nowMs: number): Promise<void> {
+    const isAuction = session.state.phase.kind === "auction";
+    const targetMsgId = isAuction ? session.auctionMessageId : session.messageId;
+    if (!targetMsgId) return;
+
+    const currentPlayer = session.state.players[session.state.currentPlayerIndex];
+    if (!isAuction && session.state.phase.kind !== "debt" && currentPlayer?.isBot) return;
+    if (isAuction && session.state.phase.kind === "auction") {
+      const bidderId = session.state.phase.eligibleOrder[session.state.phase.currentBidderIndex];
+      const bidder = session.state.players.find((p) => p.id === bidderId);
+      if (!bidder || bidder.isBot) return;
+    }
+
+    const content = isAuction
+      ? formatAuctionTimerContent(session, nowMs, true)
+      : formatTurnTimerContent(session, nowMs, true);
+    if (!content) return;
+
+    const channel = await this.fetchChannel(session.channelId);
+    if (!channel) return;
+    const msg = await channel.messages.fetch(targetMsgId).catch(() => null);
+    if (!msg) return;
+    await msg.edit({ content, allowedMentions: { parse: [] } }).catch(() => {});
+  }
+
   /** Strips interactive buttons from a previous message (keeps history intact & clean). */
   private async disableMessageButtons(channelId: string, messageId: string | null): Promise<void> {
     if (!messageId) return;
@@ -1288,6 +1326,7 @@ export class MonopolySessionManager {
     const msg = await (channel.send as (v: RenderedMessage) => Promise<{ id: string }>)(view).catch(() => null);
     if (msg) {
       session.messageId = msg.id;
+      session.lastTimerEditAtMs = Date.now();
     }
   }
 
@@ -1300,6 +1339,7 @@ export class MonopolySessionManager {
     ).catch(() => null);
     if (msg) {
       session.auctionMessageId = msg.id;
+      session.lastTimerEditAtMs = Date.now();
     }
   }
 

@@ -208,11 +208,80 @@ export function buildCustomRulesModal(lobby: LobbyState): ModalBuilder {
     );
 }
 
+/** Builds a crisp 8-block visual countdown bar. */
+function timerBar(remainingSec: number, totalSec: number): string {
+  const ratio = Math.max(0, Math.min(1, totalSec > 0 ? remainingSec / totalSec : 0));
+  const filled = Math.round(ratio * 8);
+  return "▰".repeat(filled) + "▱".repeat(8 - filled);
+}
+
+/**
+ * Formats the live turn countdown line shown in message `content`.
+ * Updated every 4s with lightweight content-only edits (never re-uploads PNGs).
+ */
+export function formatTurnTimerContent(
+  session: ActiveGameSession,
+  nowMs: number,
+  includePing = false,
+): string {
+  const { state } = session;
+  if (state.phase.kind === "game_over") return "🎉 **Game Over!**";
+  if (state.paused) return "⏸ **Game Paused**";
+
+  const target =
+    state.phase.kind === "debt"
+      ? getPlayer(state, state.phase.debtorId) ?? getCurrentPlayer(state)
+      : getCurrentPlayer(state);
+
+  const label = includePing && !target.isBot ? `<@${target.id}>` : `**${target.name}**`;
+  if (target.isBot) {
+    return `${label}'s turn.`;
+  }
+
+  const isDebt = state.phase.kind === "debt";
+  const totalSec = isDebt ? state.rules.debtTimerSeconds : state.rules.turnTimerSeconds;
+  const deadlineMs = state.phase.kind === "debt" && state.phase.deadlineMs !== null
+    ? state.phase.deadlineMs
+    : state.turnStartedAtMs + state.rules.turnTimerSeconds * 1000;
+  const remainingSec = Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
+  const icon = remainingSec <= 15 ? "⚠️" : "⏱";
+  const actionLabel = isDebt ? "debt deadline" : "it's your turn";
+
+  return `${label} — ${actionLabel}! ${icon} **${remainingSec}s** \`${timerBar(remainingSec, totalSec)}\` (<t:${Math.floor(deadlineMs / 1000)}:R>)`;
+}
+
+/** Formats the live auction bidder countdown line (updated every 4s). */
+export function formatAuctionTimerContent(
+  session: ActiveGameSession,
+  nowMs: number,
+  includePing = false,
+): string {
+  const { state } = session;
+  if (state.phase.kind !== "auction") return "";
+  const auction = state.phase;
+  const company = getCompany(auction.position);
+  const bidderId = auction.eligibleOrder[auction.currentBidderIndex];
+  const bidder = bidderId ? getPlayer(state, bidderId) : undefined;
+  if (!bidder) return `🔨 Auction for **${company.name}**`;
+
+  const label = includePing && !bidder.isBot ? `<@${bidder.id}>` : `**${bidder.name}**`;
+  if (bidder.isBot) {
+    return `🔨 ${label} is deciding on **${company.name}**...`;
+  }
+
+  const totalSec = state.rules.auctionBidTimerSeconds;
+  const deadlineMs = auction.deadlineMs ?? nowMs + totalSec * 1000;
+  const remainingSec = Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
+  const icon = remainingSec <= 8 ? "⚠️" : "⏱";
+
+  return `🔨 ${label} — bid on **${company.name}**! ${icon} **${remainingSec}s** \`${timerBar(remainingSec, totalSec)}\` (<t:${Math.floor(deadlineMs / 1000)}:R>)`;
+}
+
 /**
  * Builds the clean, minimalistic 2-embed Turn/Board message:
  * - Embed 1: Players list ONLY (balance & number of properties owned)
  * - Embed 2: Board image ONLY (big, crisp, uncluttered 1600x1600 PNG)
- * Pings the active human player cleanly in message `content`.
+ * Pings the active human player cleanly in message `content` with a live countdown timer.
  */
 export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): RenderedMessage {
   const { state, themeId } = session;
@@ -285,12 +354,7 @@ export function buildGameView(session: ActiveGameSession, nowMs = Date.now()): R
     !currentPlayer.isBot &&
     !currentPlayer.bankrupt;
 
-  const content =
-    state.phase.kind === "game_over"
-      ? "🎉 **Game Over!**"
-      : shouldPing
-        ? `<@${currentPlayer.id}> — it's your turn!`
-        : `**${currentPlayer.name}**'s turn.`;
+  const content = formatTurnTimerContent(session, nowMs, shouldPing);
 
   const components = buildActionRows(session);
   return {
@@ -457,9 +521,7 @@ export async function buildRollLandingMessage(
 
   const shouldPing = !current.isBot && !current.bankrupt && state.phase.kind !== "game_over";
   return {
-    content: shouldPing
-      ? `<@${current.id}>`
-      : `**${current.name}**'s roll`,
+    content: formatTurnTimerContent(session, Date.now(), shouldPing),
     allowedMentions: { users: shouldPing ? [current.id] : [] },
     embeds,
     components: buildActionRows(session),
@@ -505,9 +567,7 @@ export function buildAuctionMessage(session: ActiveGameSession): RenderedMessage
 
   const shouldPing = Boolean(bidder && !bidder.isBot);
   return {
-    content: shouldPing
-      ? `<@${bidder!.id}> — your turn to bid on **${company.name}**!`
-      : `🔨 Auction started for **${company.name}**!`,
+    content: formatAuctionTimerContent(session, Date.now(), shouldPing),
     allowedMentions: { users: shouldPing ? [bidder!.id] : [] },
     embeds: [embed],
     components: buildActionRows(session),
@@ -583,6 +643,8 @@ export function buildActionNoticeMessage(
     });
 
   return {
+    content: includeActionButtons ? formatTurnTimerContent(session, Date.now(), false) : "",
+    allowedMentions: { users: [] },
     embeds: [embed],
     components: includeActionButtons ? buildActionRows(session) : [],
   };
