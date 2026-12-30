@@ -104,7 +104,7 @@ export function buildLobbyView(lobby: LobbyState, themeId: BoardThemeId): Render
     .setTitle(`🎲 Monopolymon Lobby — ${rules.mode.toUpperCase()}`)
     .setDescription(
       [
-        `Theme: **${theme.displayName}** *(moderators can toggle via \`/theme\`)*`,
+        `Theme: **${theme.displayName}** *(moderators can toggle via \`/mp-theme\`)*`,
         `Rules: \`${formatRulesSummary(rules)}\``,
         "",
         `**Players (${lobby.players.length}/${rules.maxPlayers}, min ${rules.minPlayers}):**`,
@@ -2096,7 +2096,7 @@ export function buildRulesEmbed(topic: RuleTopicId = "overview"): EmbedBuilder {
   const content: Record<RuleTopicId, { title: string; body: string }> = {
     overview: {
       title: "Monopolymon — Overview",
-      body: "40 spaces, 28 real companies across 10 industry sectors (10× money scale). Buy companies, build branches & Corporations, trade fairly, play the Casino corner, and bankrupt your opponents!\n\nUse `/rules topic:<name>` for details on **auctions**, **building**, **mortgages**, **trading**, **casino**, **jail**, **economy**, **modes**, or **speed-die**.",
+      body: "40 spaces, 28 real companies across 10 industry sectors (10× money scale). Buy companies, build branches & Corporations, trade fairly, play the Casino corner, and bankrupt your opponents!\n\nUse `/mp-rules topic:<name>` for details on **auctions**, **building**, **mortgages**, **trading**, **casino**, **jail**, **economy**, **modes**, or **speed-die**.",
     },
     auctions: {
       title: "Auctions (Custom Monopolymon Rules)",

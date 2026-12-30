@@ -19,10 +19,10 @@ export const RULE_TOPICS = [
 
 export type RuleTopicId = (typeof RULE_TOPICS)[number]["value"];
 
-/** Builds all top-level slash commands (no `/monopoly` prefix). */
+/** Builds all top-level slash commands with the `mp-` prefix. */
 export function buildSlashCommands(): SlashCommandBuilder[] {
   const createCmd = new SlashCommandBuilder()
-    .setName("create")
+    .setName("mp-create")
     .setDescription("Open a new Monopolymon game lobby")
     .addStringOption((opt) =>
       opt
@@ -43,23 +43,23 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const joinCmd = new SlashCommandBuilder()
-    .setName("join")
+    .setName("mp-join")
     .setDescription("Join the active Monopolymon lobby in this channel/thread");
 
   const leaveCmd = new SlashCommandBuilder()
-    .setName("leave")
+    .setName("mp-leave")
     .setDescription("Leave the active Monopolymon lobby in this channel/thread");
 
   const statusCmd = new SlashCommandBuilder()
-    .setName("status")
+    .setName("mp-status")
     .setDescription("View the live game board privately with quick trade, properties & mortgage menus");
 
   const tradeCmd = new SlashCommandBuilder()
-    .setName("trade")
+    .setName("mp-trade")
     .setDescription("Open the private Trade Builder for the active game");
 
   const propertiesCmd = new SlashCommandBuilder()
-    .setName("properties")
+    .setName("mp-properties")
     .setDescription("View your own properties, peek at a player's, or list all 28 companies")
     .addUserOption((opt) =>
       opt
@@ -73,11 +73,11 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const mortgageCmd = new SlashCommandBuilder()
-    .setName("mortgage")
+    .setName("mp-mortgage")
     .setDescription("Mortgage or unmortgage your properties privately");
 
   const themeCmd = new SlashCommandBuilder()
-    .setName("theme")
+    .setName("mp-theme")
     .setDescription("Switch this server's board theme (Moderators only)")
     .addStringOption((opt) =>
       opt
@@ -91,7 +91,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const companyCmd = new SlashCommandBuilder()
-    .setName("company")
+    .setName("mp-company")
     .setDescription("Inspect a company deed, rent table, and real-world profile")
     .addStringOption((opt) =>
       opt
@@ -102,7 +102,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const calcCmd = new SlashCommandBuilder()
-    .setName("calc")
+    .setName("mp-calc")
     .setDescription("Calculate rent for a company across all building/group levels")
     .addStringOption((opt) =>
       opt
@@ -113,7 +113,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const rulesCmd = new SlashCommandBuilder()
-    .setName("rules")
+    .setName("mp-rules")
     .setDescription("View Monopolymon rules")
     .addStringOption((opt) =>
       opt
@@ -123,15 +123,19 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const stopCmd = new SlashCommandBuilder()
-    .setName("stop")
+    .setName("mp-stop")
     .setDescription("Stop the active lobby or game in this channel/thread (host or moderator)");
 
   const helpCmd = new SlashCommandBuilder()
-    .setName("help")
+    .setName("mp-help")
     .setDescription("Quick overview of all Monopolymon commands & gameplay");
 
+  const pingCmd = new SlashCommandBuilder()
+    .setName("mp-ping")
+    .setDescription("Check bot latency, WebSocket ping, uptime, and active games");
+
   const profileCmd = new SlashCommandBuilder()
-    .setName("profile")
+    .setName("mp-profile")
     .setDescription("View your or another player's XP, level, and gameplay stats")
     .addUserOption((opt) =>
       opt
@@ -140,7 +144,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const achievementsCmd = new SlashCommandBuilder()
-    .setName("achievements")
+    .setName("mp-achievements")
     .setDescription("View unlocked and locked gameplay achievements")
     .addUserOption((opt) =>
       opt
@@ -149,7 +153,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const leaderboardCmd = new SlashCommandBuilder()
-    .setName("leaderboard")
+    .setName("mp-leaderboard")
     .setDescription("View top Monopolymon players by XP, wins, or highest net worth")
     .addStringOption((opt) =>
       opt
@@ -163,7 +167,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     ) as SlashCommandBuilder;
 
   const devCmd = new SlashCommandBuilder()
-    .setName("dev")
+    .setName("mp-dev")
     .setDescription("Developer-only testing commands")
     .setDefaultMemberPermissions(0n)
     .addSubcommand((sub) =>
@@ -229,6 +233,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
     rulesCmd,
     stopCmd,
     helpCmd,
+    pingCmd,
     profileCmd,
     achievementsCmd,
     leaderboardCmd,

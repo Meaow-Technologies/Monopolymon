@@ -11,7 +11,7 @@ Reimplementing [monopoly-game.io/en](https://monopoly-game.io/en) with 28 global
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?logo=discord&logoColor=white)](https://discord.js.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/Vitest-43%20passing-6E9F18?logo=vitest&logoColor=white)](https://vitest.dev/)
+[![Tests](https://img.shields.io/badge/Vitest-44%20passing-6E9F18?logo=vitest&logoColor=white)](https://vitest.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B.svg)](LICENSE)
 
 [Showcase](#-visual-showcase) · [Features](#-features) · [Modes](#-game-modes) · [Commands](#-slash-commands) · [Quick Start](#-quick-start) · [Architecture](#-architecture) · [AI Agents](#-for-ai-agents)
@@ -24,7 +24,7 @@ Reimplementing [monopoly-game.io/en](https://monopoly-game.io/en) with 28 global
 
 ## ✨ Visual Showcase
 
-Server moderators can switch between **Modern** (dark-slate, inspired by `monopoly-game.io`) and **Vintage** (classic parchment & serif) live with `/theme` — powered by `GuildThemeStore`.
+Server moderators can switch between **Modern** (dark-slate, inspired by `monopoly-game.io`) and **Vintage** (classic parchment & serif) live with `/mp-theme` — powered by `GuildThemeStore`.
 
 ### Live Boards (`1600×1600` PNG)
 
@@ -52,7 +52,7 @@ Every roll posts a dedicated spotlight image zooming straight onto the landed sp
 | **❓ Chance & 🎰 Casino** | Shuffled **20-card Chance deck** (+ Showdown's 21st *Field Destruction* card) with real discard/reshuffle and non-tradable *Get Out of Jail Free*. Casino corner (`#20`): pick 1–3 numbers (`1–6`), bet `$1,000` for `6×` / `3×` / `2×` + independent `1-in-20` progressive jackpot (`+$500`/bet). |
 | **⏱ Dynamic Economy & UX** | GO salary cutoff + escalating rent tax (`50%` → `99%`). Clean 2-embed board messages, live **4s countdown timers** (content-only edits, zero flicker), `<@user>` mentions in player lists, button-based **Build / Mortgage / Unmortgage** menus, set-completion tips, and **history-preserving messages** (rolls, buys & events are never overwritten). |
 | **🤖 AI Bots** | `easy`, `normal`, and `hard` AI players to fill empty seats or run 100-game headless simulations. |
-| **📊 Stats, XP & Achievements** | Automatic human-only XP, progressive levels, win/loss/streak/mode records, lifetime economy & Casino stats, **12 gameplay achievements** with bonus XP, end-of-game reward summaries, and a `/leaderboard` (XP, wins, net worth) persisted to `data/profiles.json`. |
+| **📊 Stats, XP & Achievements** | Automatic human-only XP, progressive levels, win/loss/streak/mode records, lifetime economy & Casino stats, **12 gameplay achievements** with bonus XP, end-of-game reward summaries, and a `/mp-leaderboard` (XP, wins, net worth) persisted to `data/profiles.json`. |
 | **🧹 Zero Cosmetics** | Strictly focused on gameplay & stats — **no skins, cases, crafting, upgrader wheels, shops, or cosmetic items**. |
 
 ---
@@ -73,28 +73,29 @@ See [docs/RULES.md](docs/RULES.md) for the complete rules specification.
 
 ## ⌨️ Slash Commands
 
-All commands are flat, clean top-level commands (no `/monopoly` prefix):
+All commands are flat top-level commands with the `mp-` prefix:
 
 | Command | Description |
 | :--- | :--- |
-| `/create [mode] [thread]` | Open a lobby in the current channel (`thread:true` to use a thread) |
-| `/join` | Join the active lobby *(re-posts the lobby cleanly at the bottom)* |
-| `/leave` | Leave the active lobby *(re-posts the lobby cleanly at the bottom)* |
-| `/status` | Open a private live view with **Trade**, **Properties**, **Mortgage**, and **Build / Mortgage** buttons |
-| `/trade` | Open the private **Trade Builder** |
-| `/properties [player] [all]` | Inspect your own companies, peek at any player's, or browse all 28 with ownership tags & PNG deed cards |
-| `/mortgage` | Open the button-based **Mortgage / Unmortgage** manager |
-| `/theme <modern\|vintage>` | Switch the server's board theme live *(Manage Server / Administrator only)* |
-| `/company <name>` | Inspect any company deed, rent table & real-world profile (with autocomplete) |
-| `/calc <name>` | Quick rent calculator across all building / group levels |
-| `/rules [topic]` | Reference cards for every mechanic & custom auction rule |
-| `/stop` | Stop the active lobby or game in the current channel *(host or moderator)* |
-| `/profile [player]` | View XP, level progress bar, win rate, streaks, mode wins & lifetime stats |
-| `/achievements [player]` | View unlocked & locked gameplay achievements (`12` total, with bonus XP) |
-| `/leaderboard [sort]` | Rank players by **XP & Level**, **Wins**, or **Highest Net Worth** |
-| `/help` | Overview of all commands & gameplay |
-| `/dev test [...]` | Launch an instant AI sandbox match *(hidden from non-admins; `DISCORD_DEV_ID` only)* |
-| `/dev shutdown` | Gracefully shut down the bot *(hidden from non-admins; `DISCORD_DEV_ID` only)* |
+| `/mp-create [mode] [thread]` | Open a lobby in the current channel (`thread:true` to use a thread) |
+| `/mp-join` | Join the active lobby *(re-posts the lobby cleanly at the bottom)* |
+| `/mp-leave` | Leave the active lobby *(re-posts the lobby cleanly at the bottom)* |
+| `/mp-status` | Open a private live view with **Trade**, **Properties**, **Mortgage**, and **Build / Mortgage** buttons |
+| `/mp-trade` | Open the private **Trade Builder** |
+| `/mp-properties [player] [all]` | Inspect your own companies, peek at any player's, or browse all 28 with ownership tags & PNG deed cards |
+| `/mp-mortgage` | Open the button-based **Mortgage / Unmortgage** manager |
+| `/mp-theme <modern\|vintage>` | Switch the server's board theme live *(Manage Server / Administrator only)* |
+| `/mp-company <name>` | Inspect any company deed, rent table & real-world profile (with autocomplete) |
+| `/mp-calc <name>` | Quick rent calculator across all building / group levels |
+| `/mp-rules [topic]` | Reference cards for every mechanic & custom auction rule |
+| `/mp-stop` | Stop the active lobby or game in the current channel *(host or moderator)* |
+| `/mp-ping` | Check bot latency, WebSocket ping, uptime, and active games |
+| `/mp-profile [player]` | View XP, level progress bar, win rate, streaks, mode wins & lifetime stats |
+| `/mp-achievements [player]` | View unlocked & locked gameplay achievements (`12` total, with bonus XP) |
+| `/mp-leaderboard [sort]` | Rank players by **XP & Level**, **Wins**, or **Highest Net Worth** |
+| `/mp-help` | Overview of all commands & gameplay |
+| `/mp-dev test [...]` | Launch an instant AI sandbox match *(hidden from non-admins; `DISCORD_DEV_ID` only)* |
+| `/mp-dev shutdown` | Gracefully shut down the bot *(hidden from non-admins; `DISCORD_DEV_ID` only)* |
 
 ---
 
@@ -118,7 +119,7 @@ Create an app in the [Discord Developer Portal](https://discord.com/developers/a
 | `DISCORD_TOKEN` | ✅ | Bot token from the Bot tab (not the OAuth2 Client Secret) |
 | `DISCORD_CLIENT_ID` | ✅ | Application / Client ID |
 | `DISCORD_DEV_GUILD_ID` | Optional | Guild ID for instant slash-command sync during development |
-| `DISCORD_DEV_ID` | Optional | Discord user ID allowed to run `/dev test` and `/dev shutdown` |
+| `DISCORD_DEV_ID` | Optional | Discord user ID allowed to run `/mp-dev test` and `/mp-dev shutdown` |
 | `DEFAULT_BOARD_THEME` | Optional | `modern` *(default)* or `vintage` |
 | `LOG_LEVEL` | Optional | `info` *(default)* |
 
@@ -136,7 +137,7 @@ npm start
 ```bash
 npm run typecheck         # Strict tsc --noEmit check
 npm run build             # Compile TypeScript to dist/
-npm test                  # Run Vitest suite (43 tests)
+npm test                  # Run Vitest suite (44 tests)
 npm run simulate          # Run 100 headless AI-vs-AI games across all core modes
 npm run generate:assets   # Regenerate Modern & Vintage PNG packs + previews
 npm run deploy:commands   # Deploy slash commands via Discord REST API
@@ -243,7 +244,7 @@ AI assistants and automated coding agents working on Monopolymon **must read [`A
 
 - [x] **Phase 1:** Pure TypeScript game engine, tests, 100-game simulation verifier, open-source repo setup
 - [x] **Phase 2:** Modern & Vintage visual asset packs, `1600×1600` live renderer, bespoke company emblems, spotlight & deed cards, bot PFP
-- [x] **Phase 3:** `discord.js` v14 bot adapter, 17 flat slash commands + `/dev`, live countdown timers, button-based Build/Mortgage/Unmortgage flows, and persistent profile stats / XP / achievements / leaderboard
+- [x] **Phase 3:** `discord.js` v14 bot adapter, 18 flat `mp-*` slash commands (incl. `/mp-ping` & `/mp-dev`), live countdown timers, button-based Build/Mortgage/Unmortgage flows, and persistent profile stats / XP / achievements / leaderboard
 
 ## Contributing
 

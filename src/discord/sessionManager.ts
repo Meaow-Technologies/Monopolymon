@@ -173,7 +173,7 @@ export class MonopolySessionManager {
   }
 
   private async handleAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
-    if (interaction.commandName !== "company" && interaction.commandName !== "calc") return;
+    if (interaction.commandName !== "mp-company" && interaction.commandName !== "mp-calc") return;
     const focused = interaction.options.getFocused().trim().toLowerCase();
     const matches = COMPANY_SPACES.filter(
       (c) =>
@@ -200,26 +200,49 @@ export class MonopolySessionManager {
     const cmd = interaction.commandName;
 
     switch (cmd) {
-      case "help": {
+      case "mp-ping": {
+        const wsPing = this.client.ws?.ping ?? -1;
+        const wsLabel = wsPing >= 0 ? `${Math.round(wsPing)} ms` : "measuring...";
+        const roundTrip = Math.max(0, Date.now() - interaction.createdTimestamp);
+        const uptimeSec = Math.floor((this.client.uptime ?? 0) / 1000);
+        const hrs = Math.floor(uptimeSec / 3600);
+        const mins = Math.floor((uptimeSec % 3600) / 60);
+        const secs = uptimeSec % 60;
+        const uptimeLabel = hrs > 0 ? `${hrs}h ${mins}m ${secs}s` : mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+        await interaction.reply({
+          content: [
+            `🏓 **Pong!**`,
+            `• Bot Latency: **${roundTrip} ms**`,
+            `• WebSocket Ping: **${wsLabel}**`,
+            `• Uptime: **${uptimeLabel}**`,
+            `• Active Games: **${this.sessions.size}** · Lobbies: **${this.lobbies.size}**`,
+          ].join("\n"),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      case "mp-help": {
         await interaction.reply({
           embeds: [
             buildRulesEmbed("overview").setTitle("🎲 Monopolymon Commands").setDescription(
               [
-                "• `/create [mode] [thread]` — Open a game lobby (Classic, Speed, Showdown, 2v2, Custom)",
-                "• `/join` — Join the active lobby in this channel/thread",
-                "• `/leave` — Leave the active lobby in this channel/thread",
-                "• `/status` — View the live board privately with Trade, Properties & Mortgage menus",
-                "• `/trade` — Open the private Trade Builder",
-                "• `/properties [player]` — Peek at your own or any player's property list & deed cards",
-                "• `/mortgage` — Mortgage or unmortgage your properties privately",
-                "• `/theme <modern|vintage>` — Switch this server's board theme *(Moderators only)*",
-                "• `/company <name>` — Inspect any company deed & rent table",
-                "• `/calc <name>` — Quick rent calculator",
-                "• `/rules [topic]` — Read rules (including custom auctions!)",
-                "• `/stop` — Stop the active lobby/game in this channel",
-                "• `/profile [player]` — View XP, level, win rate & lifetime stats",
-                "• `/achievements [player]` — View unlocked & locked gameplay achievements",
-                "• `/leaderboard [sort]` — Top players by XP, wins, or net worth",
+                "• `/mp-create [mode] [thread]` — Open a game lobby (Classic, Speed, Showdown, 2v2, Custom)",
+                "• `/mp-join` — Join the active lobby in this channel/thread",
+                "• `/mp-leave` — Leave the active lobby in this channel/thread",
+                "• `/mp-status` — View the live board privately with Trade, Properties & Mortgage menus",
+                "• `/mp-trade` — Open the private Trade Builder",
+                "• `/mp-properties [player] [all]` — Peek at your own or any player's property list & deed cards",
+                "• `/mp-mortgage` — Mortgage or unmortgage your properties privately",
+                "• `/mp-theme <modern|vintage>` — Switch this server's board theme *(Moderators only)*",
+                "• `/mp-company <name>` — Inspect any company deed & rent table",
+                "• `/mp-calc <name>` — Quick rent calculator",
+                "• `/mp-rules [topic]` — Read rules (including custom auctions!)",
+                "• `/mp-stop` — Stop the active lobby/game in this channel",
+                "• `/mp-ping` — Check bot latency, WebSocket ping & uptime",
+                "• `/mp-profile [player]` — View XP, level, win rate & lifetime stats",
+                "• `/mp-achievements [player]` — View unlocked & locked gameplay achievements",
+                "• `/mp-leaderboard [sort]` — Top players by XP, wins, or net worth",
               ].join("\n"),
             ),
           ],
@@ -228,7 +251,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "profile": {
+      case "mp-profile": {
         if (!this.profileStore) {
           await interaction.reply({ content: "Profile tracking is not configured.", flags: MessageFlags.Ephemeral });
           return;
@@ -245,7 +268,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "achievements": {
+      case "mp-achievements": {
         if (!this.profileStore) {
           await interaction.reply({ content: "Profile tracking is not configured.", flags: MessageFlags.Ephemeral });
           return;
@@ -262,7 +285,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "leaderboard": {
+      case "mp-leaderboard": {
         if (!this.profileStore) {
           await interaction.reply({ content: "Profile tracking is not configured.", flags: MessageFlags.Ephemeral });
           return;
@@ -276,11 +299,11 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "join": {
+      case "mp-join": {
         const lobby = this.getActiveLobby(interaction.channelId);
         if (!lobby) {
           await interaction.reply({
-            content: "There is no active lobby in this channel/thread. Start one with `/create`!",
+            content: "There is no active lobby in this channel/thread. Start one with `/mp-create`!",
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -302,7 +325,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "leave": {
+      case "mp-leave": {
         const lobby = this.getActiveLobby(interaction.channelId);
         if (!lobby) {
           await interaction.reply({
@@ -326,7 +349,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "status": {
+      case "mp-status": {
         const session = this.getActiveSession(interaction.channelId);
         if (!session) {
           await interaction.reply({
@@ -340,7 +363,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "trade": {
+      case "mp-trade": {
         const session = this.getActiveSession(interaction.channelId);
         if (!session) {
           await interaction.reply({
@@ -371,7 +394,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "properties": {
+      case "mp-properties": {
         const session = this.getActiveSession(interaction.channelId);
         if (!session) {
           await interaction.reply({
@@ -404,7 +427,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "mortgage": {
+      case "mp-mortgage": {
         const session = this.getActiveSession(interaction.channelId);
         if (!session) {
           await interaction.reply({
@@ -420,13 +443,13 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "rules": {
+      case "mp-rules": {
         const topic = (interaction.options.getString("topic") ?? "overview") as RuleTopicId;
         await interaction.reply({ embeds: [buildRulesEmbed(topic)], flags: MessageFlags.Ephemeral });
         return;
       }
 
-      case "company": {
+      case "mp-company": {
         const query = interaction.options.getString("name", true);
         const company = findCompany(query);
         if (!company) {
@@ -437,7 +460,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "calc": {
+      case "mp-calc": {
         const query = interaction.options.getString("name", true);
         const company = findCompany(query);
         if (!company) {
@@ -448,7 +471,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "theme": {
+      case "mp-theme": {
         if (!interaction.guildId) {
           await interaction.reply({
             content: "Board themes are configured per Discord server.",
@@ -485,7 +508,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "stop": {
+      case "mp-stop": {
         const existingId = this.channelToId.get(interaction.channelId);
         if (!existingId) {
           await interaction.reply({ content: "There is no active lobby or game in this channel.", flags: MessageFlags.Ephemeral });
@@ -510,7 +533,7 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "dev": {
+      case "mp-dev": {
         const sub = interaction.options.getSubcommand();
         if (!isDeveloperUser(interaction.user.id, this.devUserId)) {
           await interaction.reply({
@@ -552,7 +575,7 @@ export class MonopolySessionManager {
             this.channelToId.has(interaction.channelId)
           ) {
             await interaction.reply({
-              content: "A lobby or game is already active in this channel. Use `/stop` first or pass `thread:true`.",
+              content: "A lobby or game is already active in this channel. Use `/mp-stop` first or pass `thread:true`.",
               flags: MessageFlags.Ephemeral,
             });
             return;
@@ -627,13 +650,13 @@ export class MonopolySessionManager {
         return;
       }
 
-      case "create": {
+      case "mp-create": {
         const mode = (interaction.options.getString("mode") ?? "classic") as GameMode;
         const useThread = interaction.options.getBoolean("thread") ?? false;
         const existingInChannel = this.channelToId.get(interaction.channelId);
         if (existingInChannel && !useThread) {
           await interaction.reply({
-            content: "A lobby or game is already active in this channel. Use `/stop` first or enable `thread:true`.",
+            content: "A lobby or game is already active in this channel. Use `/mp-stop` first or enable `thread:true`.",
             flags: MessageFlags.Ephemeral,
           });
           return;

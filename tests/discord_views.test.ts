@@ -67,32 +67,34 @@ function makeSession(mode: "classic" | "speed" = "classic"): ActiveGameSession {
 }
 
 describe("Discord commands & permission checks", () => {
-  it("exports all 17 top-level slash commands including profile/stats & developer-only /dev", () => {
+  it("exports all 18 top-level mp-* slash commands including /mp-ping, profile/stats & developer-only /mp-dev", () => {
     const names = getCommandPayloads().map((c) => c.name);
+    expect(names).toHaveLength(18);
     expect(names).toEqual(
       expect.arrayContaining([
-        "create",
-        "join",
-        "leave",
-        "status",
-        "trade",
-        "properties",
-        "mortgage",
-        "theme",
-        "company",
-        "calc",
-        "rules",
-        "stop",
-        "help",
-        "profile",
-        "achievements",
-        "leaderboard",
-        "dev",
+        "mp-create",
+        "mp-join",
+        "mp-leave",
+        "mp-status",
+        "mp-trade",
+        "mp-properties",
+        "mp-mortgage",
+        "mp-theme",
+        "mp-company",
+        "mp-calc",
+        "mp-rules",
+        "mp-stop",
+        "mp-help",
+        "mp-ping",
+        "mp-profile",
+        "mp-achievements",
+        "mp-leaderboard",
+        "mp-dev",
       ]),
     );
-    expect(names).not.toContain("monopoly");
+    expect(names.every((n) => n.startsWith("mp-"))).toBe(true);
 
-    const devCmd = getCommandPayloads().find((c) => c.name === "dev");
+    const devCmd = getCommandPayloads().find((c) => c.name === "mp-dev");
     expect(devCmd?.default_member_permissions).toBe("0");
     expect(devCmd?.options?.map((o) => o.name)).toEqual(expect.arrayContaining(["test", "shutdown"]));
 
@@ -102,7 +104,34 @@ describe("Discord commands & permission checks", () => {
     expect(isDeveloperUser("123456", "")).toBe(false);
   });
 
-  it("restricts /dev shutdown strictly to DISCORD_DEV_ID and invokes shutdown callback", async () => {
+  it("handles /mp-ping with latency, ws ping, uptime, and active game counts", async () => {
+    const manager = new MonopolySessionManager(
+      { ws: { ping: 42 }, uptime: 3_665_000 } as never,
+      { getThemeId: () => "modern" } as never,
+    );
+    let replyPayload: unknown = null;
+    await manager.handleInteraction({
+      isAutocomplete: () => false,
+      isChatInputCommand: () => true,
+      isButton: () => false,
+      isStringSelectMenu: () => false,
+      isModalSubmit: () => false,
+      isRepliable: () => true,
+      replied: false,
+      deferred: false,
+      commandName: "mp-ping",
+      createdTimestamp: Date.now() - 12,
+      reply: async (payload: unknown) => {
+        replyPayload = payload;
+      },
+    } as never);
+    const content = (replyPayload as { content?: string } | null)?.content ?? "";
+    expect(content).toContain("Pong!");
+    expect(content).toContain("42 ms");
+    expect(content).toContain("1h 1m 5s");
+  });
+
+  it("restricts /mp-dev shutdown strictly to DISCORD_DEV_ID and invokes shutdown callback", async () => {
     let shutDownCalls = 0;
     const manager = new MonopolySessionManager(
       {} as never,
@@ -124,7 +153,7 @@ describe("Discord commands & permission checks", () => {
         isRepliable: () => true,
         replied: false,
         deferred: false,
-        commandName: "dev",
+        commandName: "mp-dev",
         user: { id: userId },
         options: { getSubcommand: () => "shutdown" },
         reply: async (payload: unknown) => {
@@ -377,8 +406,8 @@ describe("Discord commands & permission checks", () => {
     expect(allOptions.find((o) => o.value === "39")?.description).toContain("(owned by Bob)");
     expect(allOptions.find((o) => o.value === "6")?.description).toBe("(unowned)");
 
-    // Verify /properties slash command has optional `player` and optional `all`
-    const propCmd = getCommandPayloads().find((c) => c.name === "properties");
+    // Verify /mp-properties slash command has optional `player` and optional `all`
+    const propCmd = getCommandPayloads().find((c) => c.name === "mp-properties");
     const playerOpt = propCmd?.options?.find((o) => o.name === "player");
     const allOpt = propCmd?.options?.find((o) => o.name === "all");
     expect(playerOpt?.required).toBeFalsy();
