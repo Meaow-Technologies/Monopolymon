@@ -1,6 +1,6 @@
 /**
  * Generates the complete open-source Monopolymon asset packs for BOTH Modern and Vintage themes:
- *  - Base 40-space board template (1400x1400 PNG)
+ *  - Base 40-space board template (1600x1600 PNG)
  *  - Standard dice faces (1..6)
  *  - Speed Die faces (1, 2, 3, BUS, M1)
  *  - Player tokens (5 distinct shapes & colors)

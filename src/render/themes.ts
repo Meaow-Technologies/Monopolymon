@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { PropertyGroupId } from "../engine/index.js";
 
@@ -243,11 +243,6 @@ export const VINTAGE_THEME: BoardTheme = {
   doubleRules: true,
 };
 
-export const BOARD_THEMES: Record<BoardThemeId, BoardTheme> = {
-  modern: MODERN_THEME,
-  vintage: VINTAGE_THEME,
-};
-
 /** Validates and returns a BoardTheme (defaults to modern). */
 export function getBoardTheme(id?: string): BoardTheme {
   if (id === "vintage") return VINTAGE_THEME;
@@ -260,8 +255,12 @@ export function isBoardThemeId(value: string): value is BoardThemeId {
 }
 
 /**
- * Simple JSON-backed per-guild theme store so Discord server moderators can toggle
- * between Modern and Vintage board themes (`/monopoly theme modern|vintage`).
+ * JSON-backed per-guild theme store so Discord server moderators can toggle
+ * between Modern and Vintage board themes (`/mp-theme modern|vintage`).
+ *
+ * Persistence is atomic (write temp file + rename) so a crash mid-write cannot leave a
+ * truncated store. Invalid entries are ignored with a warning; a corrupt file is preserved
+ * under a `.corrupt-*` name instead of being silently overwritten.
  */
 export class GuildThemeStore {
   private readonly filePath: string;
@@ -275,25 +274,69 @@ export class GuildThemeStore {
   }
 
   private load(): void {
+    if (!existsSync(this.filePath)) return;
+
+    let parsed: unknown;
     try {
-      if (existsSync(this.filePath)) {
-        const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as Record<string, unknown>;
-        const next: Record<string, BoardThemeId> = {};
-        for (const [guildId, value] of Object.entries(raw)) {
-          if (typeof value === "string" && isBoardThemeId(value)) {
-            next[guildId] = value;
-          }
-        }
-        this.cache = next;
-      }
-    } catch {
+      parsed = JSON.parse(readFileSync(this.filePath, "utf8"));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[render] Theme store ${this.filePath} is corrupt and could not be parsed (${message}); using defaults.`);
+      this.quarantineCorruptFile();
       this.cache = {};
+      return;
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      console.warn(`[render] Theme store ${this.filePath} is not a JSON object; using defaults.`);
+      this.quarantineCorruptFile();
+      this.cache = {};
+      return;
+    }
+
+    const next: Record<string, BoardThemeId> = {};
+    const invalid: string[] = [];
+    for (const [guildId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "string" && isBoardThemeId(value)) {
+        next[guildId] = value;
+      } else {
+        invalid.push(guildId);
+      }
+    }
+    if (invalid.length > 0) {
+      const shown = invalid.slice(0, 10).join(", ") + (invalid.length > 10 ? ", ..." : "");
+      console.warn(
+        `[render] Theme store ${this.filePath} ignored ${invalid.length} invalid theme entr${invalid.length === 1 ? "y" : "ies"} (${shown}); valid entries were kept.`,
+      );
+    }
+    this.cache = next;
+  }
+
+  private quarantineCorruptFile(): void {
+    const quarantinePath = `${this.filePath}.corrupt-${Date.now()}-${process.pid}`;
+    try {
+      renameSync(this.filePath, quarantinePath);
+      console.warn(`[render] Preserved corrupt theme store as ${quarantinePath}.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[render] Could not preserve corrupt theme store ${this.filePath}: ${message}`);
     }
   }
 
-  private save(): void {
+  private save(next: Record<string, BoardThemeId>): void {
     mkdirSync(dirname(this.filePath), { recursive: true });
-    writeFileSync(this.filePath, JSON.stringify(this.cache, null, 2) + "\n", "utf8");
+    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      writeFileSync(tmpPath, JSON.stringify(next, null, 2) + "\n", "utf8");
+      renameSync(tmpPath, this.filePath);
+    } catch (error) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // Best-effort cleanup of the temp file; rethrow the original failure.
+      }
+      throw error;
+    }
   }
 
   getThemeId(guildId: string | null | undefined): BoardThemeId {
@@ -306,7 +349,12 @@ export class GuildThemeStore {
   }
 
   setTheme(guildId: string, themeId: BoardThemeId): void {
-    this.cache[guildId] = themeId;
-    this.save();
+    if (!isBoardThemeId(themeId)) {
+      throw new Error(`Unknown board theme: ${String(themeId)}`);
+    }
+    // Persist before mutating the in-memory cache so a failed write cannot desync them.
+    const next = { ...this.cache, [guildId]: themeId };
+    this.save(next);
+    this.cache = next;
   }
 }

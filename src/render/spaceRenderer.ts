@@ -1,4 +1,4 @@
-import { createCanvas } from "@napi-rs/canvas";
+import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
 import {
   CHANCE_CARDS,
   getSpace,
@@ -16,6 +16,7 @@ import {
   roundedRectPath,
 } from "./drawHelpers.js";
 import { ensureFontsRegistered } from "./fonts.js";
+import { encodePng } from "./png.js";
 import { getBoardTheme, type BoardTheme, type BoardThemeId } from "./themes.js";
 
 export const SPACE_CARD_WIDTH = 560;
@@ -98,7 +99,7 @@ export function renderDiceRollPng(
   ctx.font = `bold 16px ${theme.fonts.display}`;
   ctx.fillText(badge, textCx, H / 2 + 56);
 
-  return canvas.toBuffer("image/png");
+  return encodePng(canvas);
 }
 
 /**
@@ -121,10 +122,33 @@ export function renderSpaceCardPng(
     return renderDeedCardPng(theme, position, options?.state);
   }
 
+  const canvas = createCanvas(SPACE_CARD_WIDTH, SPACE_CARD_HEIGHT);
+  const ctx = canvas.getContext("2d");
+  drawSpaceCardInto(ctx, theme, position, options);
+  return encodePng(canvas);
+}
+
+/**
+ * Draws a non-company space card into the supplied 560x460 context.
+ * Kept raster-only so `renderBoardSpotlightPng` can composite it without a PNG round-trip.
+ */
+export function drawSpaceCardInto(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  position: number,
+  options?: {
+    state?: GameState;
+    chanceCardId?: ChanceCardId;
+  },
+): void {
+  const space = getSpace(position);
+  if (space.kind === "company") {
+    throw new Error(
+      `drawSpaceCardInto only renders non-company spaces (position ${position} is a company)`,
+    );
+  }
   const W = SPACE_CARD_WIDTH;
   const H = SPACE_CARD_HEIGHT;
-  const canvas = createCanvas(W, H);
-  const ctx = canvas.getContext("2d");
 
   ctx.fillStyle = theme.palette.outerBg;
   ctx.fillRect(0, 0, W, H);
@@ -330,6 +354,4 @@ export function renderSpaceCardPng(
   ctx.fillStyle = theme.palette.textMuted;
   ctx.font = `bold 12px ${theme.fonts.display}`;
   ctx.fillText(`MONOPOLYMON · ${theme.displayName.toUpperCase()} EDITION`, cx, H - 38);
-
-  return canvas.toBuffer("image/png");
 }

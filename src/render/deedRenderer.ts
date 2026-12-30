@@ -1,6 +1,5 @@
-import { createCanvas } from "@napi-rs/canvas";
+import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
 import {
-  countUnmortgagedInGroup,
   FINANCE_RENT_BY_COUNT,
   getCompany,
   getPlayer,
@@ -20,10 +19,14 @@ import {
   roundedRectPath,
 } from "./drawHelpers.js";
 import { ensureFontsRegistered } from "./fonts.js";
+import { encodePng } from "./png.js";
+import { getActiveRentTier } from "./rentHighlight.js";
 import { getBoardTheme, type BoardTheme, type BoardThemeId } from "./themes.js";
 
 export const DEED_WIDTH = 560;
 export const DEED_HEIGHT = 700;
+export const SPOTLIGHT_CARD_WIDTH = 900;
+export const SPOTLIGHT_CARD_HEIGHT = 900;
 
 /**
  * Renders a crisp company deed card PNG (560x700) in either Modern or Vintage theme.
@@ -36,14 +39,28 @@ export function renderDeedCardPng(
 ): Buffer {
   ensureFontsRegistered();
   const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
+  const canvas = createCanvas(DEED_WIDTH, DEED_HEIGHT);
+  const ctx = canvas.getContext("2d");
+  drawDeedCardInto(ctx, theme, position, state);
+  return encodePng(canvas);
+}
+
+/**
+ * Draws the 560x700 company deed card into the supplied context (already sized 560x700).
+ * Shared by `renderDeedCardPng` and `renderSpaceCardPng` for company spaces.
+ */
+export function drawDeedCardInto(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  position: number,
+  state?: GameState,
+): void {
   const company = getCompany(position);
   const group = PROPERTY_GROUPS[company.group];
   const groupColor = theme.groups[company.group];
   const prop = state?.properties[position];
   const owner = prop?.ownerId && state ? getPlayer(state, prop.ownerId) : undefined;
-
-  const canvas = createCanvas(DEED_WIDTH, DEED_HEIGHT);
-  const ctx = canvas.getContext("2d");
+  const activeTier = getActiveRentTier(state, position);
 
   // Outer card background
   ctx.fillStyle = theme.palette.outerBg;
@@ -196,48 +213,60 @@ export function renderDeedCardPng(
   const rows: Array<{ label: string; value: string; active: boolean }> = [];
   if (company.rentTable) {
     const t = company.rentTable;
-    const hasMonopoly =
-      prop?.ownerId && state ? ownsFullGroup(state.properties, prop.ownerId, company.group) : false;
-    const anyMort = state ? groupHasMortgage(state.properties, company.group) : false;
-    const lvl = prop?.buildingLevel ?? -1;
 
     rows.push({
       label: "Base Rent",
       value: `$${t[0].toLocaleString()}`,
-      active: Boolean(prop && !prop.mortgaged && lvl === 0 && !(hasMonopoly && !anyMort)),
+      active: activeTier?.kind === "base",
     });
     rows.push({
       label: "Full Group (2× Base)",
       value: `$${(t[0] * 2).toLocaleString()}`,
-      active: Boolean(prop && !prop.mortgaged && lvl === 0 && hasMonopoly && !anyMort),
+      active: activeTier?.kind === "full-group",
     });
-    rows.push({ label: "1 Branch  (★☆☆☆☆)", value: `$${t[1].toLocaleString()}`, active: lvl === 1 && !prop?.mortgaged });
-    rows.push({ label: "2 Branches (★★☆☆☆)", value: `$${t[2].toLocaleString()}`, active: lvl === 2 && !prop?.mortgaged });
-    rows.push({ label: "3 Branches (★★★☆☆)", value: `$${t[3].toLocaleString()}`, active: lvl === 3 && !prop?.mortgaged });
-    rows.push({ label: "4 Branches (★★★★☆)", value: `$${t[4].toLocaleString()}`, active: lvl === 4 && !prop?.mortgaged });
-    rows.push({ label: "Corporation (★★★★★)", value: `$${t[5].toLocaleString()}`, active: lvl === 5 && !prop?.mortgaged });
+    rows.push({
+      label: "1 Branch  (★☆☆☆☆)",
+      value: `$${t[1].toLocaleString()}`,
+      active: activeTier?.kind === "building" && activeTier.level === 1,
+    });
+    rows.push({
+      label: "2 Branches (★★☆☆☆)",
+      value: `$${t[2].toLocaleString()}`,
+      active: activeTier?.kind === "building" && activeTier.level === 2,
+    });
+    rows.push({
+      label: "3 Branches (★★★☆☆)",
+      value: `$${t[3].toLocaleString()}`,
+      active: activeTier?.kind === "building" && activeTier.level === 3,
+    });
+    rows.push({
+      label: "4 Branches (★★★★☆)",
+      value: `$${t[4].toLocaleString()}`,
+      active: activeTier?.kind === "building" && activeTier.level === 4,
+    });
+    rows.push({
+      label: "Corporation (★★★★★)",
+      value: `$${t[5].toLocaleString()}`,
+      active: activeTier?.kind === "building" && activeTier.level === 5,
+    });
   } else if (company.group === "finance") {
-    const count =
-      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "finance") : -1;
     for (let i = 1; i <= 4; i++) {
       rows.push({
         label: `${i} Unmortgaged Finance`,
         value: `$${FINANCE_RENT_BY_COUNT[i as 1 | 2 | 3 | 4].toLocaleString()}`,
-        active: Boolean(prop && !prop.mortgaged && count === i),
+        active: activeTier?.kind === "finance" && activeTier.count === i,
       });
     }
   } else {
-    const count =
-      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "industry") : -1;
     rows.push({
       label: "1 Unmortgaged Industry",
       value: `${INDUSTRY_MULTIPLIER_ONE}× dice roll`,
-      active: Boolean(prop && !prop.mortgaged && count === 1),
+      active: activeTier?.kind === "industry" && activeTier.count === 1,
     });
     rows.push({
       label: "2 Unmortgaged Industry",
       value: `${INDUSTRY_MULTIPLIER_BOTH}× dice roll`,
-      active: Boolean(prop && !prop.mortgaged && count >= 2),
+      active: activeTier?.kind === "industry" && activeTier.count >= 2,
     });
     rows.push({ label: "Example roll 7 (1 owned)", value: `$${7 * INDUSTRY_MULTIPLIER_ONE}`, active: false });
     rows.push({ label: "Example roll 7 (both)", value: `$${7 * INDUSTRY_MULTIPLIER_BOTH}`, active: false });
@@ -332,7 +361,6 @@ export function renderDeedCardPng(
   ctx.fillText(`MONOPOLYMON · ${theme.displayName.toUpperCase()} EDITION`, DEED_WIDTH / 2, cardY + cardH - 28);
 
   ctx.restore();
-  return canvas.toBuffer("image/png");
 }
 
 /**
@@ -347,16 +375,31 @@ export function renderSpotlightCompanyCardPng(
 ): Buffer {
   ensureFontsRegistered();
   const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
+  const canvas = createCanvas(SPOTLIGHT_CARD_WIDTH, SPOTLIGHT_CARD_HEIGHT);
+  const ctx = canvas.getContext("2d");
+  drawSpotlightCompanyCardInto(ctx, theme, position, state);
+  return encodePng(canvas);
+}
+
+/**
+ * Draws the 900x900 spotlight company card into the supplied context (already sized 900x900).
+ * Kept raster-only so `renderBoardSpotlightPng` can composite it without a PNG round-trip.
+ */
+export function drawSpotlightCompanyCardInto(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  position: number,
+  state?: GameState,
+): void {
   const company = getCompany(position);
   const group = PROPERTY_GROUPS[company.group];
   const groupColor = theme.groups[company.group];
   const prop = state?.properties[position];
   const owner = prop?.ownerId && state ? getPlayer(state, prop.ownerId) : undefined;
+  const activeTier = getActiveRentTier(state, position);
 
-  const W = 900;
-  const H = 900;
-  const canvas = createCanvas(W, H);
-  const ctx = canvas.getContext("2d");
+  const W = SPOTLIGHT_CARD_WIDTH;
+  const H = SPOTLIGHT_CARD_HEIGHT;
 
   const cardBg = theme.id === "modern" ? "#FFFFFF" : "#FAF3E0";
   const ink = "#0F172A";
@@ -438,46 +481,43 @@ export function renderSpotlightCompanyCardPng(
       prop?.ownerId && state ? ownsFullGroup(state.properties, prop.ownerId, company.group) : false;
     const anyMort = state ? groupHasMortgage(state.properties, company.group) : false;
     const lvl = prop?.buildingLevel ?? -1;
+    const fullSetApplies = hasMono && !anyMort && lvl === 0;
 
     tableRows.push({
-      label: hasMono && !anyMort && lvl === 0 ? "FULL SET (2×)" : "BASE RENT",
-      value: `$${(hasMono && !anyMort && lvl === 0 ? t[0] * 2 : t[0]).toLocaleString()}`,
+      label: fullSetApplies ? "FULL SET (2×)" : "BASE RENT",
+      value: `$${(fullSetApplies ? t[0] * 2 : t[0]).toLocaleString()}`,
       levelNum: 0,
-      active: Boolean(prop && !prop.mortgaged && lvl === 0),
+      active: activeTier?.kind === "base" || activeTier?.kind === "full-group",
     });
     for (let i = 1; i <= 5; i++) {
       tableRows.push({
         label: i === 5 ? "CORPORATION" : `${i} BRANCH${i === 1 ? "" : "ES"}`,
         value: `$${t[i as 1 | 2 | 3 | 4 | 5].toLocaleString()}`,
         levelNum: i,
-        active: Boolean(prop && !prop.mortgaged && lvl === i),
+        active: activeTier?.kind === "building" && activeTier.level === i,
       });
     }
   } else if (company.group === "finance") {
-    const count =
-      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "finance") : -1;
     for (let i = 1; i <= 4; i++) {
       tableRows.push({
         label: `${i} FINANCE OWNED`,
         value: `$${FINANCE_RENT_BY_COUNT[i as 1 | 2 | 3 | 4].toLocaleString()}`,
         levelNum: i,
-        active: Boolean(prop && !prop.mortgaged && count === i),
+        active: activeTier?.kind === "finance" && activeTier.count === i,
       });
     }
   } else {
-    const count =
-      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "industry") : -1;
     tableRows.push({
       label: "1 INDUSTRY",
       value: `${INDUSTRY_MULTIPLIER_ONE}× DICE`,
       levelNum: 1,
-      active: Boolean(prop && !prop.mortgaged && count === 1),
+      active: activeTier?.kind === "industry" && activeTier.count === 1,
     });
     tableRows.push({
       label: "2 INDUSTRIES",
       value: `${INDUSTRY_MULTIPLIER_BOTH}× DICE`,
       levelNum: 2,
-      active: Boolean(prop && !prop.mortgaged && count >= 2),
+      active: activeTier?.kind === "industry" && activeTier.count >= 2,
     });
   }
 
@@ -560,6 +600,4 @@ export function renderSpotlightCompanyCardPng(
     );
     ctx.restore();
   }
-
-  return canvas.toBuffer("image/png");
 }

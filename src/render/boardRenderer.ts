@@ -1,4 +1,4 @@
-import { createCanvas, loadImage, type SKRSContext2D } from "@napi-rs/canvas";
+import { createCanvas, type Canvas, type SKRSContext2D } from "@napi-rs/canvas";
 import {
   BOARD_SPACES,
   getActiveElapsedMinutes,
@@ -31,8 +31,17 @@ import {
   getTokenAnchors,
   type TileGeometry,
 } from "./geometry.js";
-import { renderSpotlightCompanyCardPng } from "./deedRenderer.js";
-import { renderSpaceCardPng } from "./spaceRenderer.js";
+import {
+  drawSpotlightCompanyCardInto,
+  SPOTLIGHT_CARD_HEIGHT,
+  SPOTLIGHT_CARD_WIDTH,
+} from "./deedRenderer.js";
+import {
+  drawSpaceCardInto,
+  SPACE_CARD_HEIGHT,
+  SPACE_CARD_WIDTH,
+} from "./spaceRenderer.js";
+import { encodePng, encodePngAsync } from "./png.js";
 import { getBoardTheme, type BoardTheme, type BoardThemeId, type PlayerTokenStyle } from "./themes.js";
 
 const SHORT_NAMES: Record<string, string> = {
@@ -480,7 +489,9 @@ function drawCenterCourt(
   }
 
   // Clean minimalistic HUD (players live in Embed 1, so the board stays HUGE & uncluttered!)
-  const refNow = nowMs ?? state.turnStartedAtMs;
+  // Live renders default to the current time so the HUD never shows a stale
+  // salary/tax state from when the turn began; tests pass an explicit nowMs.
+  const refNow = nowMs ?? Date.now();
   const elapsedMin = getActiveElapsedMinutes(state, refNow);
   const salaryOn = isSalaryActive(state, refNow);
   const taxPct = Math.round(getRentTaxRate(state.rules, elapsedMin) * 100);
@@ -556,20 +567,25 @@ function drawCenterCourt(
   ctx.restore();
 }
 
-/**
- * Renders either a blank base board template (`state` omitted) or a live GameState board as PNG.
- * Uses a bold, spacious 1600x1600 layout designed for high clarity inside Discord embeds.
- */
-export function renderBoardPng(
-  themeOrId: BoardTheme | BoardThemeId,
-  state?: GameState,
-  nowMs?: number,
-): Buffer {
+function createBoardSurface(themeOrId: BoardTheme | BoardThemeId): {
+  theme: BoardTheme;
+  canvas: Canvas;
+  ctx: SKRSContext2D;
+} {
   ensureFontsRegistered();
   const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
   const canvas = createCanvas(BOARD_CANVAS_SIZE, BOARD_CANVAS_SIZE);
   const ctx = canvas.getContext("2d");
+  return { theme, canvas, ctx };
+}
 
+/** Draws the complete 1600x1600 board into `ctx` without encoding. */
+function drawBoardInto(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  state?: GameState,
+  nowMs?: number,
+): void {
   ctx.fillStyle = theme.palette.outerBg;
   ctx.fillRect(0, 0, BOARD_CANVAS_SIZE, BOARD_CANVAS_SIZE);
 
@@ -644,8 +660,35 @@ export function renderBoardPng(
       });
     }
   }
+}
 
-  return canvas.toBuffer("image/png");
+/**
+ * Renders either a blank base board template (`state` omitted) or a live GameState board as PNG.
+ * Uses a bold, spacious 1600x1600 layout designed for high clarity inside Discord embeds.
+ * Synchronous (used by asset scripts/tests); the bot hot path should use `renderBoardPngAsync`.
+ */
+export function renderBoardPng(
+  themeOrId: BoardTheme | BoardThemeId,
+  state?: GameState,
+  nowMs?: number,
+): Buffer {
+  const { theme, canvas, ctx } = createBoardSurface(themeOrId);
+  drawBoardInto(ctx, theme, state, nowMs);
+  return encodePng(canvas);
+}
+
+/**
+ * Async variant of `renderBoardPng`: draws synchronously, then awaits the lossless PNG encode
+ * so compression runs off the event loop. Output bytes are identical to `renderBoardPng`.
+ */
+export async function renderBoardPngAsync(
+  themeOrId: BoardTheme | BoardThemeId,
+  state?: GameState,
+  nowMs?: number,
+): Promise<Buffer> {
+  const { theme, canvas, ctx } = createBoardSurface(themeOrId);
+  drawBoardInto(ctx, theme, state, nowMs);
+  return encodePngAsync(canvas);
 }
 
 /**
@@ -665,14 +708,9 @@ export async function renderBoardSpotlightPng(
     overlayCard?: boolean;
   },
 ): Promise<Buffer> {
-  ensureFontsRegistered();
-  const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
-  const baseBuffer = renderBoardPng(theme, state, options?.nowMs);
-  const baseImg = await loadImage(baseBuffer);
-
-  const canvas = createCanvas(BOARD_CANVAS_SIZE, BOARD_CANVAS_SIZE);
-  const ctx = canvas.getContext("2d");
-  ctx.drawImage(baseImg, 0, 0);
+  const { theme, canvas, ctx } = createBoardSurface(themeOrId);
+  // Draw the board straight onto the final canvas: no base PNG encode/decode/redraw.
+  drawBoardInto(ctx, theme, state, options?.nowMs);
 
   const space = BOARD_SPACES[spotlightPosition]!;
   const geom = getTileGeometry(spotlightPosition);
@@ -694,21 +732,27 @@ export async function renderBoardSpotlightPng(
   let arrowStartY = centerCy;
 
   if (shouldOverlay) {
-    const cardPng =
-      space.kind === "company"
-        ? renderSpotlightCompanyCardPng(theme, spotlightPosition, state)
-        : renderSpaceCardPng(theme, spotlightPosition, {
-            state,
-            ...(options?.chanceCardId ? { chanceCardId: options.chanceCardId } : {}),
-          });
-    const cardImg = await loadImage(cardPng);
+    // Render the overlay card into its own canvas and composite it directly (no PNG round-trip).
+    const cardCanvas = createCanvas(
+      space.kind === "company" ? SPOTLIGHT_CARD_WIDTH : SPACE_CARD_WIDTH,
+      space.kind === "company" ? SPOTLIGHT_CARD_HEIGHT : SPACE_CARD_HEIGHT,
+    );
+    const cardCtx = cardCanvas.getContext("2d");
+    if (space.kind === "company") {
+      drawSpotlightCompanyCardInto(cardCtx, theme, spotlightPosition, state);
+    } else {
+      drawSpaceCardInto(cardCtx, theme, spotlightPosition, {
+        state,
+        ...(options?.chanceCardId ? { chanceCardId: options.chanceCardId } : {}),
+      });
+    }
 
     // Fill right out to the edges of the center court so cards are MASSIVE & crisp on Discord!
     const maxW = CENTER_SIZE - 40; // 1084
     const maxH = CENTER_SIZE - 40; // 1084
-    const scale = Math.min(maxW / cardImg.width, maxH / cardImg.height);
-    const drawW = Math.round(cardImg.width * scale);
-    const drawH = Math.round(cardImg.height * scale);
+    const scale = Math.min(maxW / cardCanvas.width, maxH / cardCanvas.height);
+    const drawW = Math.round(cardCanvas.width * scale);
+    const drawH = Math.round(cardCanvas.height * scale);
     const drawX = Math.round(centerCx - drawW / 2);
     const drawY = Math.round(centerCy - drawH / 2);
 
@@ -720,7 +764,7 @@ export async function renderBoardSpotlightPng(
     ctx.fillStyle = theme.id === "modern" ? "#0F172A" : "#3A2C21";
     ctx.fill();
     ctx.shadowColor = "transparent";
-    ctx.drawImage(cardImg, drawX, drawY, drawW, drawH);
+    ctx.drawImage(cardCanvas, drawX, drawY, drawW, drawH);
     ctx.restore();
 
     // Start the pointer arrow cleanly from the edge of the center card closest to the landed tile
@@ -813,5 +857,5 @@ export async function renderBoardSpotlightPng(
   ctx.stroke();
   ctx.restore();
 
-  return canvas.toBuffer("image/png");
+  return encodePngAsync(canvas);
 }

@@ -1,5 +1,7 @@
 export * from "./fonts.js";
 export * from "./themes.js";
+export * from "./png.js";
+export * from "./rentHighlight.js";
 export * from "./geometry.js";
 export * from "./drawHelpers.js";
 export * from "./companySymbols.js";
