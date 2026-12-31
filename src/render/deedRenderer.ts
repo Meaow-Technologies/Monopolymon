@@ -1,33 +1,53 @@
-import { createCanvas } from "@napi-rs/canvas";
+import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
 import {
-  countUnmortgagedInGroup,
-  FINANCE_RENT_BY_COUNT,
   getCompany,
   getPlayer,
   getUnmortgageCost,
-  groupHasMortgage,
-  INDUSTRY_MULTIPLIER_BOTH,
-  INDUSTRY_MULTIPLIER_ONE,
-  ownsFullGroup,
   PROPERTY_GROUPS,
   type GameState,
 } from "../engine/index.js";
 import { drawCompanySymbol } from "./companySymbols.js";
 import {
-  drawBranchIcon,
-  drawCorporationIcon,
-  drawParchmentGrain,
+  drawEditionFooter,
+  drawFittedText,
+  drawPaperDivider,
+  drawPaperShell,
+  drawTagPill,
+  drawTintedCell,
+  measureTextWidth,
+} from "./cardKit.js";
+import {
+  drawOwnerSeal,
+  drawUnownedSeal,
   roundedRectPath,
 } from "./drawHelpers.js";
 import { ensureFontsRegistered } from "./fonts.js";
+import { CARD_TYPE, pickInk, withAlpha } from "./tokens.js";
+import {
+  buildSlipModel,
+  deedMeta,
+  deedRentRows,
+  formatMoney,
+  groupTitle,
+  levelSummary,
+  mortgageBanner,
+  ownerRowText,
+  RENT_SCHEDULE_LABEL,
+  STAT_LABELS,
+  tierKey,
+} from "./labels.js";
+import { encodePng } from "./png.js";
+import { getActiveRentTier } from "./rentHighlight.js";
 import { getBoardTheme, type BoardTheme, type BoardThemeId } from "./themes.js";
 
 export const DEED_WIDTH = 560;
 export const DEED_HEIGHT = 700;
+export const SPOTLIGHT_CARD_WIDTH = 900;
+export const SPOTLIGHT_CARD_HEIGHT = 900;
 
 /**
- * Renders a crisp company deed card PNG (560x700) in either Modern or Vintage theme.
- * When `state` is provided, highlights live ownership, star level, active rent tier, and mortgage status.
+ * Renders a crisp paper company deed card PNG (560x700) in either Modern or Vintage theme.
+ * When `state` is provided, highlights live ownership, level, active rent tier, and mortgage status.
  */
 export function renderDeedCardPng(
   themeOrId: BoardTheme | BoardThemeId,
@@ -36,309 +56,268 @@ export function renderDeedCardPng(
 ): Buffer {
   ensureFontsRegistered();
   const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
-  const company = getCompany(position);
-  const group = PROPERTY_GROUPS[company.group];
-  const groupColor = theme.groups[company.group];
-  const prop = state?.properties[position];
-  const owner = prop?.ownerId && state ? getPlayer(state, prop.ownerId) : undefined;
-
   const canvas = createCanvas(DEED_WIDTH, DEED_HEIGHT);
   const ctx = canvas.getContext("2d");
-
-  // Outer card background
-  ctx.fillStyle = theme.palette.outerBg;
-  ctx.fillRect(0, 0, DEED_WIDTH, DEED_HEIGHT);
-
-  const cardX = 20;
-  const cardY = 20;
-  const cardW = DEED_WIDTH - 40;
-  const cardH = DEED_HEIGHT - 40;
-  const rad = theme.id === "modern" ? 20 : 4;
-
-  ctx.save();
-  ctx.shadowColor = theme.palette.shadowColor;
-  ctx.shadowBlur = 18;
-  ctx.shadowOffsetY = 6;
-  roundedRectPath(ctx, cardX, cardY, cardW, cardH, rad);
-  ctx.fillStyle = theme.palette.tileBg;
-  ctx.fill();
-  ctx.shadowColor = "transparent";
-
-  if (theme.useGrain) {
-    ctx.save();
-    roundedRectPath(ctx, cardX, cardY, cardW, cardH, rad);
-    ctx.clip();
-    drawParchmentGrain(ctx, cardX, cardY, cardW, cardH, 700 + position, 1200);
-    ctx.restore();
-  }
-
-  ctx.lineWidth = theme.doubleRules ? 4 : 2.5;
-  ctx.strokeStyle = theme.palette.tileBorder;
-  roundedRectPath(ctx, cardX, cardY, cardW, cardH, rad);
-  ctx.stroke();
-
-  if (theme.doubleRules) {
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = theme.palette.innerFrameBorder;
-    ctx.strokeRect(cardX + 8, cardY + 8, cardW - 16, cardH - 16);
-  }
-
-  // Header color band
-  const headerH = 148;
-  const hx = cardX + 14;
-  const hy = cardY + 14;
-  const hw = cardW - 28;
-  roundedRectPath(ctx, hx, hy, hw, headerH, theme.id === "modern" ? 14 : 2);
-  ctx.fillStyle = groupColor;
-  ctx.fill();
-  if (theme.id === "modern") {
-    ctx.fillStyle = "rgba(255,255,255,0.16)";
-    roundedRectPath(ctx, hx, hy, hw, 42, 14);
-    ctx.fill();
-  }
-  ctx.lineWidth = theme.doubleRules ? 2.5 : 1.5;
-  ctx.strokeStyle = theme.palette.tileBorder;
-  roundedRectPath(ctx, hx, hy, hw, headerH, theme.id === "modern" ? 14 : 2);
-  ctx.stroke();
-
-  // Company emblem circle
-  ctx.beginPath();
-  ctx.arc(hx + 44, hy + 44, 26, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(0,0,0,0.24)";
-  ctx.fill();
-  drawCompanySymbol(ctx, company.id, company.group, hx + 44, hy + 44, 32, "#FFFFFF");
-
-  // Position & price pill inside header (dynamically sized to text width)
-  const badgeText = `#${company.position} · $${company.price.toLocaleString()}`;
-  ctx.font = `bold 16px ${theme.fonts.mono}`;
-  const badgeW = Math.ceil(ctx.measureText(badgeText).width) + 28;
-  const badgeX = hx + hw - 20 - badgeW;
-  roundedRectPath(ctx, badgeX, hy + 20, badgeW, 34, theme.id === "modern" ? 17 : 3);
-  ctx.fillStyle = "rgba(0,0,0,0.32)";
-  ctx.fill();
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#FFFFFF";
-  ctx.fillText(badgeText, badgeX + badgeW / 2, hy + 38);
-
-  // Company title & group subtitle
-  ctx.textAlign = "center";
-  ctx.fillStyle = "#FFFFFF";
-  ctx.font = `900 ${company.name.length > 13 ? 30 : 38}px ${theme.fonts.display}`;
-  ctx.fillText(company.name, DEED_WIDTH / 2, hy + 94);
-
-  ctx.fillStyle = "rgba(255,255,255,0.9)";
-  ctx.font = `bold 14px ${theme.fonts.display}`;
-  ctx.fillText(group.name.toUpperCase(), DEED_WIDTH / 2, hy + 127);
-
-  // Profile metadata line
-  let cursorY = hy + headerH + 26;
-  ctx.fillStyle = theme.palette.textMuted;
-  ctx.font = `bold 13px ${theme.fonts.sans}`;
-  ctx.fillText(
-    `Founded ${company.profile.founded}  ·  ${company.profile.headquarters}`,
-    DEED_WIDTH / 2,
-    cursorY,
-  );
-  cursorY += 28;
-
-  // Live Owner + Star Level bar (when state supplied)
-  if (prop) {
-    roundedRectPath(ctx, hx, cursorY, hw, 54, theme.id === "modern" ? 10 : 3);
-    ctx.fillStyle = theme.palette.hudBg;
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = theme.palette.hudBorder;
-    ctx.stroke();
-
-    ctx.textAlign = "left";
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 14px ${theme.fonts.sans}`;
-    ctx.fillText(owner ? `Owner: ${owner.name}` : "Unowned", hx + 18, cursorY + 27);
-
-    // Building icons / stars on right side
-    if (company.buildCost !== null) {
-      if (prop.buildingLevel === 5) {
-        drawCorporationIcon(ctx, hx + hw - 102, cursorY + 27, 26, theme);
-        ctx.textAlign = "right";
-        ctx.fillStyle = theme.palette.corpRoof;
-        ctx.font = `bold 14px ${theme.fonts.mono}`;
-        ctx.fillText("CORP LV 5", hx + hw - 16, cursorY + 27);
-      } else if (prop.buildingLevel > 0) {
-        for (let i = 0; i < prop.buildingLevel; i++) {
-          drawBranchIcon(ctx, hx + hw - 32 - i * 28, cursorY + 27, 22, theme);
-        }
-      } else {
-        ctx.textAlign = "right";
-        ctx.fillStyle = theme.palette.textMuted;
-        ctx.font = `bold 13px ${theme.fonts.mono}`;
-        ctx.fillText("BARE LOT (0/5)", hx + hw - 18, cursorY + 27);
-      }
-    } else {
-      ctx.textAlign = "right";
-      ctx.fillStyle = theme.palette.textMuted;
-      ctx.font = `bold 13px ${theme.fonts.mono}`;
-      ctx.fillText("NO BUILDINGS", hx + hw - 18, cursorY + 27);
-    }
-    cursorY += 72;
-  } else {
-    cursorY += 12;
-  }
-
-  // Rent Table
-  const tableTitleY = cursorY;
-  ctx.textAlign = "left";
-  ctx.fillStyle = theme.palette.textSecondary;
-  ctx.font = `bold 13px ${theme.fonts.display}`;
-  ctx.fillText("RENT SCHEDULE", hx + 6, tableTitleY);
-  cursorY += 14;
-
-  const rows: Array<{ label: string; value: string; active: boolean }> = [];
-  if (company.rentTable) {
-    const t = company.rentTable;
-    const hasMonopoly =
-      prop?.ownerId && state ? ownsFullGroup(state.properties, prop.ownerId, company.group) : false;
-    const anyMort = state ? groupHasMortgage(state.properties, company.group) : false;
-    const lvl = prop?.buildingLevel ?? -1;
-
-    rows.push({
-      label: "Base Rent",
-      value: `$${t[0].toLocaleString()}`,
-      active: Boolean(prop && !prop.mortgaged && lvl === 0 && !(hasMonopoly && !anyMort)),
-    });
-    rows.push({
-      label: "Full Group (2× Base)",
-      value: `$${(t[0] * 2).toLocaleString()}`,
-      active: Boolean(prop && !prop.mortgaged && lvl === 0 && hasMonopoly && !anyMort),
-    });
-    rows.push({ label: "1 Branch  (★☆☆☆☆)", value: `$${t[1].toLocaleString()}`, active: lvl === 1 && !prop?.mortgaged });
-    rows.push({ label: "2 Branches (★★☆☆☆)", value: `$${t[2].toLocaleString()}`, active: lvl === 2 && !prop?.mortgaged });
-    rows.push({ label: "3 Branches (★★★☆☆)", value: `$${t[3].toLocaleString()}`, active: lvl === 3 && !prop?.mortgaged });
-    rows.push({ label: "4 Branches (★★★★☆)", value: `$${t[4].toLocaleString()}`, active: lvl === 4 && !prop?.mortgaged });
-    rows.push({ label: "Corporation (★★★★★)", value: `$${t[5].toLocaleString()}`, active: lvl === 5 && !prop?.mortgaged });
-  } else if (company.group === "finance") {
-    const count =
-      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "finance") : -1;
-    for (let i = 1; i <= 4; i++) {
-      rows.push({
-        label: `${i} Unmortgaged Finance`,
-        value: `$${FINANCE_RENT_BY_COUNT[i as 1 | 2 | 3 | 4].toLocaleString()}`,
-        active: Boolean(prop && !prop.mortgaged && count === i),
-      });
-    }
-  } else {
-    const count =
-      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "industry") : -1;
-    rows.push({
-      label: "1 Unmortgaged Industry",
-      value: `${INDUSTRY_MULTIPLIER_ONE}× dice roll`,
-      active: Boolean(prop && !prop.mortgaged && count === 1),
-    });
-    rows.push({
-      label: "2 Unmortgaged Industry",
-      value: `${INDUSTRY_MULTIPLIER_BOTH}× dice roll`,
-      active: Boolean(prop && !prop.mortgaged && count >= 2),
-    });
-    rows.push({ label: "Example roll 7 (1 owned)", value: `$${7 * INDUSTRY_MULTIPLIER_ONE}`, active: false });
-    rows.push({ label: "Example roll 7 (both)", value: `$${7 * INDUSTRY_MULTIPLIER_BOTH}`, active: false });
-  }
-
-  const rowH = company.rentTable ? 34 : 42;
-  rows.forEach((row, idx) => {
-    const ry = cursorY + idx * rowH;
-    roundedRectPath(ctx, hx, ry, hw, rowH - 4, theme.id === "modern" ? 7 : 2);
-    if (row.active) {
-      ctx.fillStyle = theme.id === "modern" ? "rgba(16, 185, 129, 0.24)" : "rgba(47, 125, 50, 0.18)";
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = theme.palette.centerAccent;
-      ctx.stroke();
-    } else if (idx % 2 === 0) {
-      ctx.fillStyle = theme.palette.priceBg;
-      ctx.fill();
-    }
-
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = row.active ? theme.palette.textPrimary : theme.palette.textSecondary;
-    ctx.font = `bold 15px ${theme.fonts.sans}`;
-    ctx.fillText(row.label, hx + 16, ry + (rowH - 4) / 2);
-
-    ctx.textAlign = "right";
-    ctx.fillStyle = row.active ? theme.palette.centerAccent : theme.palette.textPrimary;
-    ctx.font = `900 16px ${theme.fonts.mono}`;
-    ctx.fillText(row.value, hx + hw - 16, ry + (rowH - 4) / 2);
-  });
-
-  // Bottom stat cards (Build / Mortgage / Unmortgage)
-  const statsY = cardY + cardH - 116;
-  const statGap = 12;
-  const statW = (hw - statGap * 2) / 3;
-  const statH = 66;
-  const stats = [
-    { label: "BUILD COST", value: company.buildCost !== null ? `$${company.buildCost.toLocaleString()}` : "—" },
-    { label: "MORTGAGE (50%)", value: `$${company.mortgageValue.toLocaleString()}` },
-    { label: "UNMORTGAGE (60%)", value: `$${getUnmortgageCost(company).toLocaleString()}` },
-  ];
-
-  stats.forEach((st, i) => {
-    const sx = hx + i * (statW + statGap);
-    roundedRectPath(ctx, sx, statsY, statW, statH, theme.id === "modern" ? 10 : 3);
-    ctx.fillStyle = theme.palette.hudBg;
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = theme.palette.hudBorder;
-    ctx.stroke();
-
-    ctx.textAlign = "center";
-    ctx.fillStyle = theme.palette.textMuted;
-    ctx.font = `bold 11px ${theme.fonts.display}`;
-    ctx.fillText(st.label, sx + statW / 2, statsY + 22);
-
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 18px ${theme.fonts.mono}`;
-    ctx.fillText(st.value, sx + statW / 2, statsY + 46);
-  });
-
-  // Mortgaged stamp if currently mortgaged
-  if (prop?.mortgaged) {
-    ctx.save();
-    ctx.translate(DEED_WIDTH / 2, DEED_HEIGHT / 2 + 20);
-    ctx.rotate(-0.18);
-    roundedRectPath(ctx, -165, -30, 330, 60, 8);
-    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = theme.palette.mortgageText;
-    ctx.stroke();
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = theme.palette.mortgageText;
-    ctx.font = `900 22px ${theme.fonts.mono}`;
-    ctx.fillText(
-      prop.mortgageRoundsLeft !== null
-        ? `MORTGAGED · ${prop.mortgageRoundsLeft}r LEFT`
-        : "MORTGAGED",
-      0,
-      1,
-    );
-    ctx.restore();
-  }
-
-  // Footer
-  ctx.textAlign = "center";
-  ctx.fillStyle = theme.palette.textMuted;
-  ctx.font = `bold 12px ${theme.fonts.display}`;
-  ctx.fillText(`MONOPOLYMON · ${theme.displayName.toUpperCase()} EDITION`, DEED_WIDTH / 2, cardY + cardH - 28);
-
-  ctx.restore();
-  return canvas.toBuffer("image/png");
+  drawDeedCardInto(ctx, theme, position, state);
+  return encodePng(canvas);
 }
 
 /**
- * Renders an ultra-bold, high-contrast, compact company card (720x900) engineered
- * to remain razor-sharp even when Discord downscales a 1600px board embed to ~400px wide!
- * Used as the center-court overlay inside `renderBoardSpotlightPng`.
+ * Draws the 560x700 paper deed card into the supplied context (already sized 560x700).
+ * Shared by `renderDeedCardPng` and `renderSpaceCardPng` for company spaces.
+ */
+export function drawDeedCardInto(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  position: number,
+  state?: GameState,
+): void {
+  const company = getCompany(position);
+  const prop = state?.properties[position];
+  const owner = prop?.ownerId && state ? getPlayer(state, prop.ownerId) : undefined;
+  const activeTier = getActiveRentTier(state, position);
+  const activeKey = activeTier ? tierKey(activeTier) : null;
+  const p = theme.palette;
+  const W = DEED_WIDTH;
+
+  drawPaperShell(ctx, theme, DEED_WIDTH, DEED_HEIGHT, {
+    seed: 700 + position,
+    grainDensity: 1200,
+  });
+
+  const hx = 24;
+  const hw = W - hx * 2; // 512
+  const hy = 22;
+  const hh = 136;
+  const groupColor = theme.groups[company.group];
+  const bandInk = pickInk(groupColor);
+
+  // Header group band (auto-ink).
+  ctx.save();
+  const headerRad = theme.id === "modern" ? 12 : 2;
+  ctx.beginPath();
+  ctx.moveTo(hx + headerRad, hy);
+  ctx.lineTo(hx + hw - headerRad, hy);
+  ctx.quadraticCurveTo(hx + hw, hy, hx + hw, hy + headerRad);
+  ctx.lineTo(hx + hw, hy + hh - headerRad);
+  ctx.quadraticCurveTo(hx + hw, hy + hh, hx + hw - headerRad, hy + hh);
+  ctx.lineTo(hx + headerRad, hy + hh);
+  ctx.quadraticCurveTo(hx, hy + hh, hx, hy + hh - headerRad);
+  ctx.lineTo(hx, hy + headerRad);
+  ctx.quadraticCurveTo(hx, hy, hx + headerRad, hy);
+  ctx.closePath();
+  ctx.fillStyle = groupColor;
+  ctx.fill();
+  ctx.lineWidth = theme.doubleRules ? 2.5 : 1.5;
+  ctx.strokeStyle = theme.doubleRules ? p.paperInk : withAlpha(p.paperInk, 0.35);
+  ctx.stroke();
+  ctx.restore();
+
+  // Emblem + space index + price (auto-ink on the band).
+  drawCompanySymbol(ctx, company.id, company.group, hx + 42, hy + 44, 46, bandInk);
+  ctx.save();
+  ctx.fillStyle = bandInk;
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.font = `700 20px ${theme.fonts.sansBold}`;
+  ctx.fillText(`SPACE #${company.position}`, hx + 78, hy + 44 + 1);
+  ctx.textAlign = "right";
+  ctx.font = `700 28px ${theme.fonts.monoBold}`;
+  ctx.fillText(formatMoney(company.price), hx + hw - 22, hy + 44 + 1);
+  ctx.restore();
+
+  // Title case company name.
+  drawFittedText(ctx, company.name, W / 2, hy + 88, {
+    fontAlias: theme.fonts.displayBlack,
+    weight: 900,
+    maxSize: CARD_TYPE.deedTitle,
+    minSize: 26,
+    maxWidth: hw - 44,
+    color: bandInk,
+  });
+
+  // Group name.
+  drawFittedText(ctx, groupTitle(company.group).toUpperCase(), W / 2, hy + 118, {
+    fontAlias: theme.fonts.sansBold,
+    weight: 700,
+    maxSize: 14,
+    minSize: 11,
+    maxWidth: hw - 44,
+    color: bandInk,
+  });
+
+  // Mortgage banner: full-width under the header so rows are never covered.
+  let cursorY = hy + hh;
+  if (prop?.mortgaged) {
+    const bannerY = cursorY + 8;
+    const bannerH = 42;
+    const signal = p.signal;
+    const bannerInk = pickInk(signal);
+    ctx.save();
+    roundedRectPath(ctx, hx, bannerY, hw, bannerH, theme.id === "modern" ? 8 : 3);
+    ctx.fillStyle = signal;
+    ctx.fill();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = bannerInk;
+    ctx.font = `700 22px ${theme.fonts.sansBold}`;
+    ctx.fillText(mortgageBanner(prop.mortgageRoundsLeft ?? null), W / 2, bannerY + bannerH / 2 + 1);
+    ctx.restore();
+    cursorY = bannerY + bannerH;
+  }
+
+  // Owner row (seal + name + level).
+  const ownerY = cursorY + 12;
+  const ownerH = 48;
+  drawTintedCell(ctx, theme, hx, ownerY, hw, ownerH, p.paperTint, theme.id === "modern" ? 10 : 3);
+
+  const seat = owner && state ? state.players.findIndex((pl) => pl.id === owner.id) + 1 : 0;
+  const sealToken = theme.tokens[(Math.max(1, seat) - 1) % theme.tokens.length]!;
+  if (owner) {
+    drawOwnerSeal(
+      ctx,
+      hx + 28,
+      ownerY + ownerH / 2,
+      15,
+      { shape: sealToken.shape, fill: sealToken.fill, ink: sealToken.accent },
+      String(sealToken.index + 1),
+    );
+  } else {
+    drawUnownedSeal(ctx, hx + 28, ownerY + ownerH / 2, 13, p.paperMuted, p.paper);
+  }
+
+  ctx.save();
+  ctx.fillStyle = p.paperInk;
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.font = `700 21px ${theme.fonts.sansBold}`;
+  ctx.fillText(ownerRowText(owner?.name), hx + 52, ownerY + ownerH / 2 + 1);
+
+  ctx.fillStyle = p.paperMuted;
+  ctx.textAlign = "right";
+  ctx.font = `500 17px ${theme.fonts.sansMedium}`;
+  ctx.fillText(levelSummary(company, prop?.buildingLevel ?? 0), hx + hw - 16, ownerY + ownerH / 2 + 1);
+  ctx.restore();
+  cursorY = ownerY + ownerH;
+
+  // Rent schedule title + rows.
+  const titleY = cursorY + 24;
+  ctx.save();
+  ctx.fillStyle = p.paperMuted;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = `700 13px ${theme.fonts.sansBold}`;
+  ctx.fillText(RENT_SCHEDULE_LABEL.toUpperCase(), hx + 6, titleY);
+  ctx.restore();
+
+  const rows = deedRentRows(company);
+  const rowsTop = titleY + 14;
+  const statY = 574;
+  const rowsBottom = statY - 14;
+  const gap = 4;
+  const maxRowH = company.rentTable ? 38 : 52;
+  const rowH = Math.min(
+    maxRowH,
+    Math.floor((rowsBottom - rowsTop - gap * (rows.length - 1)) / rows.length),
+  );
+
+  rows.forEach((row, idx) => {
+    const ry = rowsTop + idx * (rowH + gap);
+    const active = !row.example && activeKey !== null && tierKey(row.tier) === activeKey;
+
+    ctx.save();
+    if (active) {
+      roundedRectPath(ctx, hx, ry, hw, rowH, theme.id === "modern" ? 6 : 2);
+      ctx.fillStyle = p.paperHighlight;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = p.paperInk;
+      ctx.stroke();
+    } else if (idx % 2 === 0) {
+      roundedRectPath(ctx, hx, ry, hw, rowH, theme.id === "modern" ? 6 : 2);
+      ctx.fillStyle = p.paperTint;
+      ctx.fill();
+    }
+
+    const cy = ry + rowH / 2 + 1;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.fillStyle = p.paperInk;
+    ctx.font = `600 18px ${theme.fonts.sansSemiBold}`;
+    ctx.fillText(row.label, hx + 16, cy);
+    const labelW = ctx.measureText(row.label).width;
+
+    if (active) {
+      drawTagPill(ctx, "CURRENT", hx + 16 + labelW + 10, cy - 1, theme, { filled: true, fontSize: 12 });
+    }
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = p.paperInk;
+    ctx.font = `700 20px ${theme.fonts.monoBold}`;
+    ctx.fillText(row.value, hx + hw - 16, cy);
+    ctx.restore();
+  });
+
+  // Non-buildable groups get a one-line plain-language note under the ladder.
+  if (!company.rentTable) {
+    const note =
+      company.group === "finance"
+        ? "Rent is set by the owner's unmortgaged Finance companies."
+        : "Rent = dice roll × multiplier. Examples show a roll of 7.";
+    const noteY = rowsTop + rows.length * (rowH + gap) + 16;
+    drawFittedText(ctx, note, W / 2, noteY, {
+      fontAlias: theme.fonts.sansMedium,
+      weight: 500,
+      maxSize: 15,
+      minSize: 11,
+      maxWidth: hw - 20,
+      color: p.paperMuted,
+    });
+  }
+
+  // Stat strip (Build / Mortgage / Unmortgage).
+  const statGap = 10;
+  const statW = (hw - statGap * 2) / 3;
+  const statH = 58;
+  const stats: Array<{ label: string; value: string }> = [
+    {
+      label: STAT_LABELS.build,
+      value: company.buildCost !== null ? formatMoney(company.buildCost) : "None",
+    },
+    { label: STAT_LABELS.mortgage, value: formatMoney(company.mortgageValue) },
+    { label: STAT_LABELS.unmortgage, value: formatMoney(getUnmortgageCost(company)) },
+  ];
+  stats.forEach((st, i) => {
+    const sx = hx + i * (statW + statGap);
+    drawTintedCell(ctx, theme, sx, statY, statW, statH, p.paperTint, theme.id === "modern" ? 8 : 3);
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = p.paperMuted;
+    ctx.font = `700 12px ${theme.fonts.sansBold}`;
+    ctx.fillText(st.label.toUpperCase(), sx + statW / 2, statY + 19);
+    ctx.fillStyle = p.paperInk;
+    ctx.font = `700 22px ${theme.fonts.monoBold}`;
+    ctx.fillText(st.value, sx + statW / 2, statY + 40);
+    ctx.restore();
+  });
+
+  // Metadata line.
+  drawFittedText(ctx, deedMeta(company), W / 2, 650, {
+    fontAlias: theme.fonts.sansMedium,
+    weight: 500,
+    maxSize: CARD_TYPE.deedMeta,
+    minSize: 11,
+    maxWidth: hw - 8,
+    color: p.paperMuted,
+  });
+
+  // Footer.
+  drawEditionFooter(ctx, theme, W / 2, 674);
+}
+
+/**
+ * Renders the standalone 900x900 landing-slip company card (paper) for tests/previews.
  */
 export function renderSpotlightCompanyCardPng(
   themeOrId: BoardTheme | BoardThemeId,
@@ -347,219 +326,217 @@ export function renderSpotlightCompanyCardPng(
 ): Buffer {
   ensureFontsRegistered();
   const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
-  const company = getCompany(position);
-  const group = PROPERTY_GROUPS[company.group];
-  const groupColor = theme.groups[company.group];
-  const prop = state?.properties[position];
-  const owner = prop?.ownerId && state ? getPlayer(state, prop.ownerId) : undefined;
-
-  const W = 900;
-  const H = 900;
-  const canvas = createCanvas(W, H);
+  const canvas = createCanvas(SPOTLIGHT_CARD_WIDTH, SPOTLIGHT_CARD_HEIGHT);
   const ctx = canvas.getContext("2d");
+  drawSpotlightCompanyCardInto(ctx, theme, position, state);
+  return encodePng(canvas);
+}
 
-  const cardBg = theme.id === "modern" ? "#FFFFFF" : "#FAF3E0";
-  const ink = "#0F172A";
-  const muted = "#475569";
-  const rad = theme.id === "modern" ? 28 : 10;
+/**
+ * Draws the 900x900 landing slip ("certificate + table" reading surface) into the supplied
+ * context (already sized 900x900). Raster-only so the board spotlight composites it without
+ * a PNG round-trip.
+ *
+ * Layout: header band (emblem, #index, price) → title case company name → identity row
+ * (group · owner + seal) → hero block (state-driven label + value + subline) → current/next
+ * tier rows → footer costs. The full rent table lives on the deed only.
+ */
+export function drawSpotlightCompanyCardInto(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  position: number,
+  state?: GameState,
+): void {
+  const model = buildSlipModel(position, state);
+  const company = model.company;
+  const p = theme.palette;
+  const W = SPOTLIGHT_CARD_WIDTH;
+  const H = SPOTLIGHT_CARD_HEIGHT;
+  const groupColor = theme.groups[company.group];
+  const bandInk = pickInk(groupColor);
 
-  // Solid crisp high-contrast card
-  roundedRectPath(ctx, 8, 8, W - 16, H - 16, rad);
-  ctx.fillStyle = cardBg;
-  ctx.fill();
-  ctx.lineWidth = 8;
-  ctx.strokeStyle = theme.id === "modern" ? "#0F172A" : "#3A2C21";
-  ctx.stroke();
-
-  // Giant bold color header
-  const headerH = 216;
-  roundedRectPath(ctx, 20, 20, W - 40, headerH, theme.id === "modern" ? 20 : 6);
-  ctx.fillStyle = groupColor;
-  ctx.fill();
-
-  // Big bright position badge centered at top of header
-  ctx.beginPath();
-  ctx.arc(W / 2, 108, 60, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(255,255,255,0.92)";
-  ctx.fill();
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = "rgba(15,23,42,0.22)";
-  ctx.stroke();
-
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = ink;
-  ctx.font = `900 54px ${theme.fonts.mono}`;
-  ctx.fillText(String(company.position), W / 2, 110);
-
-  // Subtle company emblem inside header left + price pill right
-  drawCompanySymbol(ctx, company.id, company.group, 102, 108, 56, "#FFFFFF");
-  ctx.fillStyle = "rgba(0,0,0,0.26)";
-  roundedRectPath(ctx, W - 216, 76, 174, 62, 31);
-  ctx.fill();
-  ctx.fillStyle = "#FFFFFF";
-  ctx.font = `900 32px ${theme.fonts.mono}`;
-  ctx.fillText(`$${company.price.toLocaleString()}`, W - 129, 108);
-
-  // Giant bold company name + sector bar
-  ctx.fillStyle = ink;
-  const titleSize = company.name.length > 13 ? 48 : 62;
-  ctx.font = `900 ${titleSize}px ${theme.fonts.display}`;
-  ctx.fillText(company.name.toUpperCase(), W / 2, 300);
-
-  ctx.fillStyle = muted;
-  ctx.font = `bold 24px ${theme.fonts.display}`;
-  ctx.fillText(
-    owner ? `${group.name.toUpperCase()}  ·  ${owner.name.toUpperCase()}` : `${group.name.toUpperCase()}  ·  UNOWNED`,
-    W / 2,
-    352,
-  );
-
-  // Divider line
-  ctx.strokeStyle = "#CBD5E1";
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(46, 386);
-  ctx.lineTo(W - 46, 386);
-  ctx.stroke();
-
-  // Column headers
-  ctx.fillStyle = muted;
-  ctx.font = `900 22px ${theme.fonts.display}`;
-  ctx.textAlign = "left";
-  ctx.fillText("LEVEL", 54, 420);
-  ctx.textAlign = "right";
-  ctx.fillText("RENT", W - 54, 420);
-
-  const tableRows: Array<{ label: string; value: string; levelNum: number; active: boolean }> = [];
-  if (company.rentTable) {
-    const t = company.rentTable;
-    const hasMono =
-      prop?.ownerId && state ? ownsFullGroup(state.properties, prop.ownerId, company.group) : false;
-    const anyMort = state ? groupHasMortgage(state.properties, company.group) : false;
-    const lvl = prop?.buildingLevel ?? -1;
-
-    tableRows.push({
-      label: hasMono && !anyMort && lvl === 0 ? "FULL SET (2×)" : "BASE RENT",
-      value: `$${(hasMono && !anyMort && lvl === 0 ? t[0] * 2 : t[0]).toLocaleString()}`,
-      levelNum: 0,
-      active: Boolean(prop && !prop.mortgaged && lvl === 0),
-    });
-    for (let i = 1; i <= 5; i++) {
-      tableRows.push({
-        label: i === 5 ? "CORPORATION" : `${i} BRANCH${i === 1 ? "" : "ES"}`,
-        value: `$${t[i as 1 | 2 | 3 | 4 | 5].toLocaleString()}`,
-        levelNum: i,
-        active: Boolean(prop && !prop.mortgaged && lvl === i),
-      });
-    }
-  } else if (company.group === "finance") {
-    const count =
-      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "finance") : -1;
-    for (let i = 1; i <= 4; i++) {
-      tableRows.push({
-        label: `${i} FINANCE OWNED`,
-        value: `$${FINANCE_RENT_BY_COUNT[i as 1 | 2 | 3 | 4].toLocaleString()}`,
-        levelNum: i,
-        active: Boolean(prop && !prop.mortgaged && count === i),
-      });
-    }
-  } else {
-    const count =
-      prop?.ownerId && state ? countUnmortgagedInGroup(state.properties, prop.ownerId, "industry") : -1;
-    tableRows.push({
-      label: "1 INDUSTRY",
-      value: `${INDUSTRY_MULTIPLIER_ONE}× DICE`,
-      levelNum: 1,
-      active: Boolean(prop && !prop.mortgaged && count === 1),
-    });
-    tableRows.push({
-      label: "2 INDUSTRIES",
-      value: `${INDUSTRY_MULTIPLIER_BOTH}× DICE`,
-      levelNum: 2,
-      active: Boolean(prop && !prop.mortgaged && count >= 2),
-    });
-  }
-
-  const startY = 446;
-  const rowH = company.rentTable ? 66 : 92;
-  tableRows.forEach((row, idx) => {
-    const ry = startY + idx * rowH;
-    roundedRectPath(ctx, 36, ry, W - 72, rowH - 8, 12);
-    if (row.active) {
-      ctx.fillStyle = theme.id === "modern" ? "#FEF08A" : "#E5D3A1";
-      ctx.fill();
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = groupColor;
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = idx % 2 === 0 ? "rgba(15, 23, 42, 0.06)" : "rgba(15, 23, 42, 0.02)";
-      ctx.fill();
-    }
-
-    // Crisp chunky 1-5 level diamond pips for buildable properties
-    if (company.rentTable && row.levelNum > 0) {
-      for (let d = 1; d <= 5; d++) {
-        const dx = 72 + (d - 1) * 44;
-        const dy = ry + (rowH - 8) / 2;
-        ctx.save();
-        ctx.translate(dx, dy);
-        ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = d <= row.levelNum ? (row.active ? "#0F172A" : groupColor) : "#E2E8F0";
-        ctx.strokeStyle = d <= row.levelNum ? "#0F172A" : "#94A3B8";
-        ctx.lineWidth = 2.5;
-        ctx.fillRect(-13, -13, 26, 26);
-        ctx.strokeRect(-13, -13, 26, 26);
-        ctx.restore();
-      }
-    } else {
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = ink;
-      ctx.font = `900 28px ${theme.fonts.display}`;
-      ctx.fillText(row.label, 58, ry + (rowH - 8) / 2);
-    }
-
-    // Giant rent number
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = ink;
-    ctx.font = `900 36px ${theme.fonts.mono}`;
-    ctx.fillText(row.value, W - 54, ry + (rowH - 8) / 2);
+  drawPaperShell(ctx, theme, W, H, {
+    seed: 900 + position,
+    grainDensity: 1600,
+    radius: theme.id === "modern" ? 22 : 8,
   });
 
-  // Compact bold bottom bar: Mortgage & Build cost
-  const footY = H - 36;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = muted;
-  ctx.font = `bold 21px ${theme.fonts.mono}`;
-  const footerInfo =
-    company.buildCost !== null
-      ? `BUILD $${company.buildCost.toLocaleString()}   ·   MORTGAGE $${company.mortgageValue.toLocaleString()}`
-      : `MORTGAGE $${company.mortgageValue.toLocaleString()}   ·   UNMORTGAGE $${getUnmortgageCost(company).toLocaleString()}`;
-  ctx.fillText(footerInfo, W / 2, footY);
+  // Header band.
+  const hx = 26;
+  const hy = 26;
+  const hw = W - hx * 2; // 848
+  const hh = 150;
+  const headerRad = theme.id === "modern" ? 20 : 6;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(hx, hy, hw, hh, headerRad);
+  ctx.fillStyle = groupColor;
+  ctx.fill();
+  ctx.lineWidth = theme.doubleRules ? 3 : 1.5;
+  ctx.strokeStyle = theme.doubleRules ? p.paperInk : withAlpha(p.paperInk, 0.3);
+  ctx.stroke();
+  ctx.restore();
 
-  // Mortgaged banner stamp
-  if (prop?.mortgaged) {
-    ctx.save();
-    ctx.translate(W / 2, H / 2 + 120);
-    ctx.rotate(-0.16);
-    roundedRectPath(ctx, -230, -44, 460, 88, 12);
-    ctx.fillStyle = "rgba(15, 23, 42, 0.92)";
-    ctx.fill();
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = "#FBBF24";
-    ctx.stroke();
-    ctx.fillStyle = "#FBBF24";
-    ctx.font = `900 34px ${theme.fonts.mono}`;
-    ctx.fillText(
-      prop.mortgageRoundsLeft !== null ? `MORTGAGED · ${prop.mortgageRoundsLeft}r LEFT` : "MORTGAGED",
-      0,
-      2,
-    );
-    ctx.restore();
+  drawCompanySymbol(ctx, company.id, company.group, hx + 64, hy + hh / 2, 56, bandInk);
+
+  ctx.save();
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = bandInk;
+  ctx.textAlign = "left";
+  ctx.font = `700 ${CARD_TYPE.slipMeta}px ${theme.fonts.sansBold}`;
+  ctx.fillText(`#${company.position}`, hx + 112, hy + hh / 2 + 1);
+  ctx.textAlign = "right";
+  ctx.font = `700 ${CARD_TYPE.slipPrice}px ${theme.fonts.monoBold}`;
+  ctx.fillText(model.price, hx + hw - 28, hy + hh / 2 + 1);
+  ctx.restore();
+
+  // Title case company name (64px / 52 for long names).
+  const titleSize = company.name.length > 12 ? CARD_TYPE.slipTitleLong : CARD_TYPE.slipTitle;
+  drawFittedText(ctx, company.name, W / 2, 244, {
+    fontAlias: theme.fonts.displayBlack,
+    weight: 900,
+    maxSize: titleSize,
+    minSize: 38,
+    maxWidth: 800,
+    color: p.paperInk,
+  });
+
+  // Identity row: owner seal + "Group · Unowned/Owned by X".
+  const identityY = 320;
+  const identitySize = (() => {
+    const base = CARD_TYPE.slipIdentity;
+    let size = base;
+    while (size > 24 && measureTextWidth(ctx, model.identity, theme.fonts.sansSemiBold, size, 600) > 760) {
+      size -= 1;
+    }
+    return size;
+  })();
+  const identityW = measureTextWidth(ctx, model.identity, theme.fonts.sansSemiBold, identitySize, 600);
+  const sealR = 20;
+  const sealGap = 14;
+  const identityStart = W / 2 - (sealR * 2 + sealGap + identityW) / 2;
+  if (model.ownerSeal) {
+    drawOwnerSeal(ctx, identityStart + sealR, identityY, sealR, model.ownerSeal, String(model.ownerSeal.seat));
+  } else {
+    drawUnownedSeal(ctx, identityStart + sealR, identityY, sealR - 2, p.paperMuted, p.paper);
+  }
+  ctx.save();
+  ctx.fillStyle = p.paperInk;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = `600 ${identitySize}px ${theme.fonts.sansSemiBold}`;
+  ctx.fillText(model.identity, identityStart + sealR * 2 + sealGap, identityY + 1);
+  ctx.restore();
+
+  drawPaperDivider(ctx, theme, 48, W - 48, 362, 2);
+
+  // Hero block: labelled state value.
+  drawFittedText(ctx, model.hero.label, W / 2, 414, {
+    fontAlias: theme.fonts.sansBold,
+    weight: 700,
+    maxSize: CARD_TYPE.slipHeroLabel,
+    minSize: 28,
+    maxWidth: 800,
+    color: p.paperMuted,
+  });
+  drawFittedText(ctx, model.hero.value, W / 2, 512, {
+    fontAlias: theme.fonts.monoBold,
+    weight: 700,
+    maxSize: CARD_TYPE.slipHeroValue,
+    minSize: 64,
+    maxWidth: 800,
+    color: p.paperInk,
+  });
+  drawFittedText(ctx, model.hero.subline, W / 2, 590, {
+    fontAlias: theme.fonts.sansSemiBold,
+    weight: 600,
+    maxSize: 30,
+    minSize: 20,
+    maxWidth: 800,
+    color: p.paperMuted,
+  });
+
+  drawPaperDivider(ctx, theme, 48, W - 48, 624, 2);
+
+  // Current tier row + next tier row (canonical labels).
+  const rowX = 40;
+  const rowW = W - 80; // 820
+  const rowH = 58;
+  // Only a genuinely collectable tier is highlighted as CURRENT; no-rent states show the
+  // first ladder row as neutral context (outlined tag, tinted row).
+  const currentIsActive = model.current.tag === "CURRENT";
+  const rows: Array<{ tag: string; label: string; value: string; active: boolean; y: number }> = [
+    {
+      tag: model.current.tag,
+      label: model.current.label,
+      value: model.current.value,
+      active: currentIsActive,
+      y: 646,
+    },
+  ];
+  if (model.next) {
+    rows.push({
+      tag: model.next.tag,
+      label: model.next.label,
+      value: model.next.value,
+      active: false,
+      y: 712,
+    });
   }
 
-  return canvas.toBuffer("image/png");
+  rows.forEach((row) => {
+    const cy = row.y + rowH / 2;
+    if (row.active) {
+      roundedRectPath(ctx, rowX, row.y, rowW, rowH, theme.id === "modern" ? 14 : 4);
+      ctx.fillStyle = p.paperHighlight;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = p.paperInk;
+      ctx.stroke();
+    } else {
+      roundedRectPath(ctx, rowX, row.y, rowW, rowH, theme.id === "modern" ? 14 : 4);
+      ctx.fillStyle = p.paperTint;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = p.paperRule;
+      ctx.stroke();
+    }
+
+    const tagW = drawTagPill(ctx, row.tag, rowX + 16, cy, theme, {
+      filled: row.active,
+      fontSize: 15,
+    });
+    const labelX = rowX + 16 + tagW + 14;
+
+    ctx.save();
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "right";
+    ctx.fillStyle = p.paperInk;
+    ctx.font = `700 ${CARD_TYPE.slipRowValue}px ${theme.fonts.monoBold}`;
+    ctx.fillText(row.value, rowX + rowW - 20, cy + 1);
+    const valueW = ctx.measureText(row.value).width;
+
+    ctx.textAlign = "left";
+    ctx.font = `600 ${CARD_TYPE.slipRowLabel}px ${theme.fonts.sansSemiBold}`;
+    ctx.fillStyle = p.paperInk;
+    const maxLabelW = rowX + rowW - 20 - valueW - 16 - labelX;
+    let size = CARD_TYPE.slipRowLabel;
+    ctx.font = `600 ${size}px ${theme.fonts.sansSemiBold}`;
+    while (size > 20 && ctx.measureText(row.label).width > maxLabelW) {
+      size -= 1;
+      ctx.font = `600 ${size}px ${theme.fonts.sansSemiBold}`;
+    }
+    ctx.fillText(row.label, labelX, cy + 1);
+    ctx.restore();
+  });
+
+  // Footer: build / mortgage / unmortgage costs.
+  drawFittedText(ctx, model.footer, W / 2, 844, {
+    fontAlias: theme.fonts.sansMedium,
+    weight: 500,
+    maxSize: CARD_TYPE.slipFooter,
+    minSize: 22,
+    maxWidth: 820,
+    color: p.paperMuted,
+  });
 }

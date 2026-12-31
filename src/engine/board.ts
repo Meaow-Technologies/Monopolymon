@@ -11,11 +11,8 @@ export const BOARD_SIZE = 40;
 
 /** Key fixed corner & special positions. */
 export const POSITION_GO = 0;
-export const POSITION_INCOME_TAX = 4;
 export const POSITION_JAIL = 10;
 export const POSITION_CASINO = 20;
-export const POSITION_GO_TO_JAIL = 30;
-export const POSITION_LUXURY_TAX = 38;
 
 /** All 10 industry/color groups matching monopoly-game.io/en. */
 export const PROPERTY_GROUPS: Record<PropertyGroupId, ColorGroupInfo> = {

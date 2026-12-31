@@ -6,9 +6,12 @@ dist/
 *.tsbuildinfo
 
 # Environment & secrets
-.env
-.env.local
-.env.*.local
+.env*
+!.env.example
+*.pem
+*.key
+.npmrc
+.git-credentials
 
 # Logs, runtime data & temporary files
 *.log

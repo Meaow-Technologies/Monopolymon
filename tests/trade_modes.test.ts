@@ -152,17 +152,30 @@ describe("game modes (2v2, Showdown, Custom)", () => {
     });
     const rng = createSeededRng(99);
 
-    handleTimeout(state, 76_000, rng);
-    expect(state.players[0]!.consecutiveTimeouts).toBe(1);
-    state.turnStartedAtMs = 0;
-    state.phase = { kind: "pre_roll" };
-    handleTimeout(state, 76_000, rng);
-    expect(state.players[0]!.consecutiveTimeouts).toBe(2);
-    state.turnStartedAtMs = 0;
-    state.phase = { kind: "pre_roll" };
-    handleTimeout(state, 76_000, rng);
-    expect(state.players[0]!.bankrupt).toBe(true);
+    // Tick like the Discord timer without manually resetting timers/phases.
+    let struckThisTurn = false;
+    let previousTurnKey = "0:0";
+    let advancedTicks = 0;
+    for (let t = 1000; t <= 2_000_000 && state.phase.kind !== "game_over"; t += 1000) {
+      const before = { index: state.currentPlayerIndex, count: state.players[state.currentPlayerIndex]!.consecutiveTimeouts };
+      handleTimeout(state, t, rng);
+      const delta = state.players[before.index]!.consecutiveTimeouts - before.count;
+      if (delta !== 0) {
+        expect(delta).toBe(1);
+        expect(struckThisTurn).toBe(false);
+        struckThisTurn = true;
+      }
+      const turnKey = `${state.currentPlayerIndex}:${state.turnStartedAtMs}`;
+      if (turnKey !== previousTurnKey) {
+        struckThisTurn = false;
+        previousTurnKey = turnKey;
+      }
+      advancedTicks += 1;
+    }
+    expect(advancedTicks).toBeGreaterThan(0);
     expect(state.phase.kind).toBe("game_over");
+    expect(state.players.filter((p) => p.bankrupt)).toHaveLength(1);
+    expect(Math.max(...state.players.map((p) => p.consecutiveTimeouts))).toBeGreaterThanOrEqual(3);
 
     // Smoke-check executeBankruptcy export is wired
     expect(typeof executeBankruptcy).toBe("function");
@@ -187,6 +200,8 @@ describe("game modes (2v2, Showdown, Custom)", () => {
     const res = chooseSpeedBusMove(state, "p1", "die1", 1000, createSeededRng(1));
     expect(res.ok).toBe(true);
     expect(state.players[0]!.bankrupt).toBe(true);
-    expect(state.phase.kind).toBe("post_roll");
+    // The eliminated current player's turn advances to the next active player.
+    expect(state.phase.kind).toBe("pre_roll");
+    expect(state.players[state.currentPlayerIndex]!.id).toBe("p2");
   });
 });

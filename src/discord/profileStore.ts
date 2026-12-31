@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { getCompany, getNetWorth, type GameEvent, type GameMode, type GameState } from "../engine/index.js";
 
@@ -256,7 +256,7 @@ export function createEmptyProfile(userId: string, displayName: string, nowMs = 
 
 /**
  * Records per-game action deltas from newly emitted `GameEvent`s for human players only.
- * Stored per session so even marathon games (>200 rolling events) keep exact counts.
+ * Stored per session so marathon games keep exact counts regardless of the event log size.
  */
 export function applyEventsToSessionStats(
   tracker: Map<string, PlayerGameStatsDelta>,
@@ -357,55 +357,244 @@ function computeActionXp(d: PlayerGameStatsDelta): number {
 
 export type LeaderboardSort = "xp" | "wins" | "networth";
 
+const MODE_KEYS: readonly GameMode[] = ["classic", "speed", "showdown", "team2v2", "custom"];
+
+const NUMERIC_PROFILE_FIELDS = [
+  "xp",
+  "gamesPlayed",
+  "wins",
+  "losses",
+  "winStreak",
+  "bestWinStreak",
+  "propertiesBought",
+  "auctionsWon",
+  "bargainAuctionsWon",
+  "buildingsBuilt",
+  "corporationsBuilt",
+  "tradesCompleted",
+  "totalRentCollected",
+  "totalRentPaid",
+  "highestNetWorth",
+  "casinoPlays",
+  "casinoWins",
+  "casinoJackpots",
+  "bankruptciesInflicted",
+  "timesBankrupted",
+  "updatedAtMs",
+] as const satisfies readonly (keyof PlayerProfile)[];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
+/** Coerces untrusted JSON numbers to finite, non-negative integers; anything else becomes 0. */
+function toNonNegativeInt(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Validates one loaded profile entry field-by-field. Unknown keys are ignored, malformed
+ * numbers default to 0, only known game modes/achievements are kept, and user-visible
+ * strings stay bounded.
+ */
+function normalizeProfileEntry(userId: string, raw: Record<string, unknown>): PlayerProfile {
+  const profile = createEmptyProfile(userId, userId, 0);
+  const displayName = raw["displayName"];
+  profile.displayName =
+    typeof displayName === "string" && displayName.length > 0 ? displayName.slice(0, 256) : userId;
+  for (const field of NUMERIC_PROFILE_FIELDS) {
+    profile[field] = toNonNegativeInt(raw[field]);
+  }
+  const rawModeWins = isPlainObject(raw["modeWins"]) ? raw["modeWins"] : {};
+  for (const mode of MODE_KEYS) {
+    profile.modeWins[mode] = toNonNegativeInt(rawModeWins[mode]);
+  }
+  const rawAchievements = isPlainObject(raw["unlockedAchievements"]) ? raw["unlockedAchievements"] : {};
+  const unlockedAchievements: Partial<Record<AchievementId, number>> = {};
+  for (const achievement of ACHIEVEMENTS) {
+    if (!Object.prototype.hasOwnProperty.call(rawAchievements, achievement.id)) continue;
+    const unlockedAt = rawAchievements[achievement.id];
+    if (typeof unlockedAt === "number" && Number.isFinite(unlockedAt) && unlockedAt >= 0) {
+      unlockedAchievements[achievement.id] = Math.floor(unlockedAt);
+    }
+  }
+  profile.unlockedAchievements = unlockedAchievements;
+  return profile;
+}
+
 /**
  * JSON-backed persistent store for player stats, XP, levels, and gameplay achievements.
  * Strictly non-cosmetic (no skins, cases, crafting, or shop items).
  */
 export class PlayerProfileStore {
   private readonly filePath: string;
-  private cache: Record<string, PlayerProfile> = {};
+  /** Null-prototype map so keys like "constructor"/"toString" never resolve to Object.prototype. */
+  private cache: Record<string, PlayerProfile> = Object.create(null) as Record<string, PlayerProfile>;
+  /** Corrupt bytes that could not be quarantined yet; must be preserved before the next save. */
+  private pendingCorruptBytes: Buffer | null = null;
+  private hasUnpreservedCorruptFile = false;
 
   constructor(filePath: string) {
     this.filePath = filePath;
     this.load();
   }
 
-  private load(): void {
-    try {
-      if (!existsSync(this.filePath)) return;
-      const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as Record<string, Partial<PlayerProfile>>;
-      const loaded: Record<string, PlayerProfile> = {};
-      for (const [userId, entry] of Object.entries(raw)) {
-        if (!entry || typeof entry !== "object") continue;
-        const base = createEmptyProfile(userId, typeof entry.displayName === "string" ? entry.displayName : userId, 0);
-        loaded[userId] = {
-          ...base,
-          ...entry,
-          userId,
-          modeWins: { ...base.modeWins, ...(entry.modeWins ?? {}) },
-          unlockedAchievements: { ...(entry.unlockedAchievements ?? {}) },
-        };
-      }
-      this.cache = loaded;
-    } catch {
-      this.cache = {};
+  private nextCorruptBackupPath(): string {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    let candidate = `${this.filePath}.corrupt-${stamp}`;
+    let suffix = 1;
+    while (existsSync(candidate)) {
+      candidate = `${this.filePath}.corrupt-${stamp}-${suffix++}`;
     }
+    return candidate;
   }
 
-  private save(): void {
+  /**
+   * Moves (or copies) the unreadable/corrupt profile file aside so a later save can never
+   * silently destroy the user's previous data. If preservation fails, the original bytes are
+   * kept in memory and the next save refuses to overwrite the file until they are backed up.
+   */
+  private quarantineCorruptFile(rawBytes: Buffer | null, reason: string): void {
+    const backupPath = this.nextCorruptBackupPath();
+    try {
+      if (existsSync(this.filePath)) {
+        renameSync(this.filePath, backupPath);
+      } else if (rawBytes) {
+        writeFileSync(backupPath, rawBytes, { flag: "wx", mode: 0o600 });
+      }
+      console.warn(
+        `[profileStore] ${this.filePath} is corrupt or unreadable (${reason}); quarantined it to ${backupPath} and starting with an empty cache.`,
+      );
+      return;
+    } catch {
+      // Fall through: try copying the bytes we already read before giving up.
+    }
+    if (rawBytes) {
+      try {
+        writeFileSync(backupPath, rawBytes, { flag: "wx", mode: 0o600 });
+        console.warn(
+          `[profileStore] ${this.filePath} is corrupt or unreadable (${reason}); preserved a copy at ${backupPath} and starting with an empty cache.`,
+        );
+        return;
+      } catch {
+        // Fall through: bytes cannot be preserved yet; block destructive saves.
+      }
+    }
+    this.pendingCorruptBytes = rawBytes;
+    this.hasUnpreservedCorruptFile = true;
+    console.warn(
+      `[profileStore] ${this.filePath} is corrupt or unreadable (${reason}) and could not be quarantined; keeping the original bytes and blocking saves until they can be preserved.`,
+    );
+  }
+
+  private load(): void {
+    this.cache = Object.create(null) as Record<string, PlayerProfile>;
+    this.pendingCorruptBytes = null;
+    this.hasUnpreservedCorruptFile = false;
+    if (!existsSync(this.filePath)) return;
+
+    let rawBytes: Buffer;
+    try {
+      rawBytes = readFileSync(this.filePath);
+    } catch (error) {
+      this.quarantineCorruptFile(null, `read failed: ${describeError(error)}`);
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBytes.toString("utf8"));
+    } catch (error) {
+      this.quarantineCorruptFile(rawBytes, `invalid JSON: ${describeError(error)}`);
+      return;
+    }
+    if (!isPlainObject(parsed)) {
+      this.quarantineCorruptFile(rawBytes, "top-level JSON value is not an object");
+      return;
+    }
+
+    const loaded = Object.create(null) as Record<string, PlayerProfile>;
+    let validEntries = 0;
+    for (const [userId, entry] of Object.entries(parsed)) {
+      if (!isPlainObject(entry)) continue;
+      loaded[userId] = normalizeProfileEntry(userId, entry);
+      validEntries++;
+    }
+    if (validEntries === 0 && Object.keys(parsed).length > 0) {
+      this.quarantineCorruptFile(rawBytes, "no valid profile entries");
+      return;
+    }
+    this.cache = loaded;
+  }
+
+  /** Ensures any unquarantined corrupt bytes are backed up before a save overwrites the file. */
+  private ensureCorruptFilePreserved(): void {
+    if (!this.hasUnpreservedCorruptFile) return;
+    const backupPath = this.nextCorruptBackupPath();
+    let preserved = false;
+    if (this.pendingCorruptBytes) {
+      try {
+        writeFileSync(backupPath, this.pendingCorruptBytes, { flag: "wx", mode: 0o600 });
+        preserved = true;
+      } catch {
+        // Try moving the original below.
+      }
+    }
+    if (!preserved && existsSync(this.filePath)) {
+      try {
+        renameSync(this.filePath, backupPath);
+        preserved = true;
+      } catch {
+        // Handled below.
+      }
+    }
+    if (!preserved) {
+      throw new Error(
+        `[profileStore] Refusing to overwrite ${this.filePath}: the corrupt original could not be backed up.`,
+      );
+    }
+    this.hasUnpreservedCorruptFile = false;
+    this.pendingCorruptBytes = null;
+  }
+
+  /** Writes `cache` atomically (same-directory temp file + rename) and throws on I/O failure. */
+  private save(cache: Record<string, PlayerProfile>): void {
     mkdirSync(dirname(this.filePath), { recursive: true });
-    writeFileSync(this.filePath, JSON.stringify(this.cache, null, 2) + "\n", "utf8");
+    this.ensureCorruptFilePreserved();
+    const tmpPath = `${this.filePath}.${process.pid}.tmp`;
+    const payload = `${JSON.stringify(cache, null, 2)}\n`;
+    try {
+      writeFileSync(tmpPath, payload, { encoding: "utf8", mode: 0o600 });
+      renameSync(tmpPath, this.filePath);
+    } catch (error) {
+      try {
+        if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
+      } catch {
+        // Best-effort cleanup only; surface the original write error.
+      }
+      throw error;
+    }
   }
 
   /** Returns an existing profile or a fresh unsaved blank profile. */
   getProfile(userId: string, fallbackName = "Player"): PlayerProfile {
-    const existing = this.cache[userId];
-    return existing ? structuredClone(existing) : createEmptyProfile(userId, fallbackName, 0);
+    if (Object.prototype.hasOwnProperty.call(this.cache, userId)) {
+      const existing = this.cache[userId];
+      if (existing && isPlainObject(existing)) return structuredClone(existing);
+    }
+    return createEmptyProfile(userId, fallbackName, 0);
   }
 
   /** True if the user has played at least one recorded game. */
   hasProfile(userId: string): boolean {
-    return userId in this.cache;
+    return Object.prototype.hasOwnProperty.call(this.cache, userId);
   }
 
   /** Returns top profiles sorted by XP, wins, or highest net worth. */
@@ -435,12 +624,19 @@ export class PlayerProfileStore {
     const roundBonus = Math.min(60, state.round * 3);
     const rewards: FinalizedPlayerReward[] = [];
     let mutated = false;
+    // Stage mutations on a cloned cache so a failed save leaves in-memory state untouched
+    // and a retried recordGameEnd counts the game exactly once.
+    const stagedCache = Object.create(null) as Record<string, PlayerProfile>;
+    for (const [userId, profile] of Object.entries(this.cache)) {
+      stagedCache[userId] = profile;
+    }
 
     for (const player of state.players) {
       if (player.isBot) continue;
       mutated = true;
 
-      const existing = this.cache[player.id] ?? createEmptyProfile(player.id, player.name, nowMs);
+      const stored = stagedCache[player.id];
+      const existing = stored ? structuredClone(stored) : createEmptyProfile(player.id, player.name, nowMs);
       const prevLevel = computeLevelFromXp(existing.xp).level;
       const won = winnerIds.has(player.id);
       const delta = tracker.get(player.id) ?? emptyStatsDelta();
@@ -486,7 +682,8 @@ export class PlayerProfileStore {
       const unlockedNow: AchievementDef[] = [];
       let achievementXp = 0;
       for (const ach of ACHIEVEMENTS) {
-        if (existing.unlockedAchievements[ach.id]) continue;
+        // Check presence rather than truthiness so a recorded timestamp of 0 still counts as unlocked.
+        if (existing.unlockedAchievements[ach.id] !== undefined) continue;
         if (ach.check(existing)) {
           existing.unlockedAchievements[ach.id] = nowMs;
           unlockedNow.push(ach);
@@ -497,7 +694,7 @@ export class PlayerProfileStore {
       const xpGained = 40 + roundBonus + winBonus + streakBonus + actionXp + achievementXp;
       existing.xp += xpGained;
       existing.updatedAtMs = nowMs;
-      this.cache[player.id] = existing;
+      stagedCache[player.id] = existing;
 
       const newLevel = computeLevelFromXp(existing.xp).level;
       rewards.push({
@@ -514,7 +711,10 @@ export class PlayerProfileStore {
       });
     }
 
-    if (mutated) this.save();
+    if (mutated) {
+      this.save(stagedCache);
+      this.cache = stagedCache;
+    }
     return rewards;
   }
 }

@@ -1,8 +1,6 @@
 import type { GameEvent, GameEventType, GameState } from "./types.js";
 
-const MAX_EVENT_LOG = 200;
-
-/** Appends a structured event to the game's rolling event log and returns it. */
+/** Builds a structured game event and advances the event sequence counter. */
 export function emitEvent(
   state: GameState,
   timestampMs: number,
@@ -20,9 +18,5 @@ export function emitEvent(
     ...(playerId !== undefined ? { playerId } : {}),
     ...(data !== undefined ? { data } : {}),
   };
-  state.events.push(event);
-  if (state.events.length > MAX_EVENT_LOG) {
-    state.events.splice(0, state.events.length - MAX_EVENT_LOG);
-  }
   return event;
 }

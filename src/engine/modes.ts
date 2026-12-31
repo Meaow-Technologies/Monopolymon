@@ -75,7 +75,6 @@ export function createRulesConfig(
         dealBoardAtStart: false,
         teamMode: false,
         enforceTradeBalance: true,
-        rankedEligible: true,
       };
 
     case "speed":
@@ -100,7 +99,6 @@ export function createRulesConfig(
         dealBoardAtStart: false,
         teamMode: false,
         enforceTradeBalance: true,
-        rankedEligible: false,
       };
 
     case "showdown":
@@ -125,7 +123,6 @@ export function createRulesConfig(
         dealBoardAtStart: true,
         teamMode: false,
         enforceTradeBalance: true,
-        rankedEligible: false,
       };
 
     case "team2v2":
@@ -150,7 +147,6 @@ export function createRulesConfig(
         dealBoardAtStart: false,
         teamMode: true,
         enforceTradeBalance: true,
-        rankedEligible: false,
       };
 
     case "custom": {
@@ -208,7 +204,6 @@ export function createRulesConfig(
         auctionOpeningPriceRatio,
         auctionExcludeDecliner: custom?.auctionExcludeDecliner ?? base.auctionExcludeDecliner,
         auctionAllowCustomBid: custom?.auctionAllowCustomBid ?? base.auctionAllowCustomBid,
-        rankedEligible: false,
       };
     }
   }

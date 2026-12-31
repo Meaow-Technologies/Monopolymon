@@ -43,16 +43,31 @@ export interface ActiveGameSession {
   casinoPicks: Map<string, number[]>;
   /** Temporary ephemeral trade drafts keyed by playerId. */
   tradeDrafts: Map<string, TradeDraft>;
+  /** Dedicated public trade-offer message IDs keyed by tradeId. */
+  tradeMessageIds?: Map<string, string>;
+  /** Snapshot of the offer terms when its public message was posted, keyed by tradeId. */
+  tradeOfferSnapshots?: Map<string, TradeOfferSnapshot>;
+  /** Cached rendered auction deed PNG for the current auction session. */
+  auctionImage?: { position: number; buffer: Buffer; filename: string } | null;
   /** Timestamp of last bot action for readable pacing in Discord. */
   lastBotStepAtMs: number;
   /** Timestamp of last lightweight content-only countdown timer edit (every 4s). */
   lastTimerEditAtMs: number;
   /** Serialization lock to prevent concurrent state mutations from rapid button clicks. */
   busy: boolean;
-  /** Monotonically incremented render counter. */
-  renderSeq: number;
-  /** Per-game human stat deltas tracked across every emitted event (immune to 200-event log cap). */
+  /** Set when the host/moderator stops the game; in-flight ticks/handlers must not post again. */
+  stopped?: boolean;
+  /** Per-game human stat deltas tracked across every emitted event (independent of the rolling event log). */
   statsTracker?: Map<string, PlayerGameStatsDelta>;
   /** Guards against recording end-of-game XP & achievements more than once. */
   statsRecorded?: boolean;
+}
+
+/** Minimal trade terms snapshot stored in the session for settled/expired offer summaries. */
+export interface TradeOfferSnapshot {
+  id: string;
+  fromPlayerId: string;
+  toPlayerId: string;
+  offer: TradeOfferSide;
+  request: TradeOfferSide;
 }
