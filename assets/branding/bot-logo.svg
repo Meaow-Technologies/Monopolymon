@@ -1,0 +1,290 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Monopoly Discord Bot Emblem">
+  <defs>
+    <radialGradient id="coreEmerald" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#1E6B55"></stop>
+      <stop offset="58%" stop-color="#0E3429"></stop>
+      <stop offset="100%" stop-color="#071511"></stop>
+    </radialGradient>
+
+    <linearGradient id="goldOuter" x1="12%" y1="8%" x2="88%" y2="92%">
+      <stop offset="0%" stop-color="#FFF3B0"></stop>
+      <stop offset="22%" stop-color="#F4C430"></stop>
+      <stop offset="48%" stop-color="#9A600B"></stop>
+      <stop offset="72%" stop-color="#FFE07A"></stop>
+      <stop offset="100%" stop-color="#6F4106"></stop>
+    </linearGradient>
+
+    <linearGradient id="goldInner" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE699"></stop>
+      <stop offset="50%" stop-color="#C88719"></stop>
+      <stop offset="100%" stop-color="#F5CA4E"></stop>
+    </linearGradient>
+
+    <linearGradient id="goldBand" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7E4C07"></stop>
+      <stop offset="22%" stop-color="#F5BD2E"></stop>
+      <stop offset="42%" stop-color="#FFF4BA"></stop>
+      <stop offset="68%" stop-color="#DFA01B"></stop>
+      <stop offset="100%" stop-color="#6E3F05"></stop>
+    </linearGradient>
+
+    <linearGradient id="hatSilk" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#31414B"></stop>
+      <stop offset="28%" stop-color="#1D262D"></stop>
+      <stop offset="70%" stop-color="#0F1519"></stop>
+      <stop offset="100%" stop-color="#070A0D"></stop>
+    </linearGradient>
+
+    <linearGradient id="hatBrim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2D3C45"></stop>
+      <stop offset="55%" stop-color="#10171B"></stop>
+      <stop offset="100%" stop-color="#06090C"></stop>
+    </linearGradient>
+
+    <linearGradient id="headMetal" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#384B55"></stop>
+      <stop offset="50%" stop-color="#1C272E"></stop>
+      <stop offset="100%" stop-color="#0E1519"></stop>
+    </linearGradient>
+
+    <linearGradient id="visorGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0B1B22"></stop>
+      <stop offset="100%" stop-color="#040B0E"></stop>
+    </linearGradient>
+
+    <linearGradient id="eyeGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B8FFF2"></stop>
+      <stop offset="50%" stop-color="#3BF5D6"></stop>
+      <stop offset="100%" stop-color="#0FB89B"></stop>
+    </linearGradient>
+
+    <linearGradient id="rubyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF5A6E"></stop>
+      <stop offset="48%" stop-color="#D92038"></stop>
+      <stop offset="100%" stop-color="#7F1020"></stop>
+    </linearGradient>
+
+    <linearGradient id="rubyDark" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#A81427"></stop>
+      <stop offset="100%" stop-color="#5E0814"></stop>
+    </linearGradient>
+
+    <linearGradient id="ivoryTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"></stop>
+      <stop offset="100%" stop-color="#EDE5D5"></stop>
+    </linearGradient>
+
+    <linearGradient id="ivoryLeft" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#E7DEC9"></stop>
+      <stop offset="100%" stop-color="#C9BDA7"></stop>
+    </linearGradient>
+
+    <linearGradient id="ivoryRight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#C5B9A3"></stop>
+      <stop offset="100%" stop-color="#9A8E7A"></stop>
+    </linearGradient>
+
+    <linearGradient id="hotelRoofL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF6B81"></stop>
+      <stop offset="100%" stop-color="#DC263F"></stop>
+    </linearGradient>
+
+    <linearGradient id="hotelLeft" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#E11D48"></stop>
+      <stop offset="100%" stop-color="#9F1239"></stop>
+    </linearGradient>
+
+    <linearGradient id="hotelRight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#9E1137"></stop>
+      <stop offset="100%" stop-color="#5E081E"></stop>
+    </linearGradient>
+
+    <filter id="eyeBlur" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="3.5" result="blur"></feGaussianBlur>
+      <feMerge>
+        <feMergeNode in="blur"></feMergeNode>
+        <feMergeNode in="SourceGraphic"></feMergeNode>
+      </feMerge>
+    </filter>
+
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#020806" flood-opacity="0.55"></feDropShadow>
+    </filter>
+
+    <clipPath id="coreClip">
+      <circle cx="256" cy="256" r="198.5"></circle>
+    </clipPath>
+
+    <clipPath id="lensClip">
+      <circle cx="293" cy="299" r="29"></circle>
+    </clipPath>
+  </defs>
+
+  <!-- Outer Gold Coin Badge -->
+  <circle cx="256" cy="256" r="238" fill="url(#goldOuter)" stroke="#623905" stroke-width="2.5"></circle>
+  <circle cx="256" cy="256" r="223" fill="#101815"></circle>
+
+  <!-- Circular Monopoly Property Color Track (8 symmetrical sets) -->
+  <g fill="none" stroke-width="13">
+    <circle cx="256" cy="256" r="211.5" stroke="#E63946" stroke-dasharray="154 1174.89" transform="rotate(-88.36 256 256)"></circle>
+    <circle cx="256" cy="256" r="211.5" stroke="#F4D03F" stroke-dasharray="154 1174.89" transform="rotate(-43.36 256 256)"></circle>
+    <circle cx="256" cy="256" r="211.5" stroke="#22C55E" stroke-dasharray="154 1174.89" transform="rotate(1.64 256 256)"></circle>
+    <circle cx="256" cy="256" r="211.5" stroke="#3B82F6" stroke-dasharray="154 1174.89" transform="rotate(46.64 256 256)"></circle>
+    <circle cx="256" cy="256" r="211.5" stroke="#B46B38" stroke-dasharray="154 1174.89" transform="rotate(91.64 256 256)"></circle>
+    <circle cx="256" cy="256" r="211.5" stroke="#38BDF8" stroke-dasharray="154 1174.89" transform="rotate(136.64 256 256)"></circle>
+    <circle cx="256" cy="256" r="211.5" stroke="#EC4899" stroke-dasharray="154 1174.89" transform="rotate(181.64 256 256)"></circle>
+    <circle cx="256" cy="256" r="211.5" stroke="#F97316" stroke-dasharray="154 1174.89" transform="rotate(226.64 256 256)"></circle>
+  </g>
+
+  <!-- Inner Emerald Core & Subtle Gold Bezel -->
+  <circle cx="256" cy="256" r="201" fill="url(#coreEmerald)" stroke="url(#goldInner)" stroke-width="5"></circle>
+
+  <!-- Subtle Radial Board Sunburst -->
+  <g clip-path="url(#coreClip)" opacity="0.055" fill="#A7F3D0">
+    <polygon points="256,256 226,46 286,46"></polygon>
+    <polygon points="256,256 226,46 286,46" transform="rotate(45 256 256)"></polygon>
+    <polygon points="256,256 226,46 286,46" transform="rotate(90 256 256)"></polygon>
+    <polygon points="256,256 226,46 286,46" transform="rotate(135 256 256)"></polygon>
+    <polygon points="256,256 226,46 286,46" transform="rotate(180 256 256)"></polygon>
+    <polygon points="256,256 226,46 286,46" transform="rotate(225 256 256)"></polygon>
+    <polygon points="256,256 226,46 286,46" transform="rotate(270 256 256)"></polygon>
+    <polygon points="256,256 226,46 286,46" transform="rotate(315 256 256)"></polygon>
+  </g>
+
+  <!-- Soft Center Spotlight Ring -->
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#6EE7B7" stroke-width="1" opacity="0.18"></circle>
+
+  <!-- Bot Head + Ear Pods -->
+  <g filter="url(#softShadow)">
+    <!-- Side Gold Audio Pods -->
+    <rect x="147" y="280" width="21" height="42" rx="9" fill="url(#goldInner)" stroke="#623905" stroke-width="1.5"></rect>
+    <rect x="153" y="290" width="5" height="22" rx="2.5" fill="#5D3506" opacity="0.65"></rect>
+    <rect x="344" y="280" width="21" height="42" rx="9" fill="url(#goldInner)" stroke="#623905" stroke-width="1.5"></rect>
+    <rect x="354" y="290" width="5" height="22" rx="2.5" fill="#5D3506" opacity="0.65"></rect>
+
+    <!-- Sleek Metallic Bot Head -->
+    <rect x="164" y="236" width="184" height="128" rx="52" fill="url(#headMetal)" stroke="#557582" stroke-width="2.5"></rect>
+
+    <!-- Glossy Dark Visor -->
+    <rect x="180" y="254" width="152" height="90" rx="36" fill="url(#visorGrad)" stroke="#1E3640" stroke-width="1.5"></rect>
+    <!-- Subtle Top Visor Glass Glare -->
+    <path d="M 208 260 Q 256 255 304 260 Q 256 270 208 260 Z" fill="#FFFFFF" opacity="0.09"></path>
+  </g>
+
+  <!-- Glowing Bot Eyes & Confident Smirk -->
+  <g filter="url(#eyeBlur)">
+    <rect x="206" y="281" width="26" height="36" rx="13" fill="url(#eyeGlow)"></rect>
+    <rect x="280" y="283" width="26" height="32" rx="13" fill="url(#eyeGlow)"></rect>
+    <path d="M 240 326 Q 256 336 272 326" fill="none" stroke="#4FFFE0" stroke-width="4" stroke-linecap="round"></path>
+  </g>
+  <!-- Crisp Eye Catchlights -->
+  <circle cx="215" cy="291" r="4" fill="#FFFFFF" opacity="0.9"></circle>
+  <circle cx="289" cy="292" r="3.6" fill="#FFFFFF" opacity="0.9"></circle>
+
+  <!-- Dapper Ruby & Gold Bow Tie -->
+  <g filter="url(#softShadow)">
+    <path d="M 247 382 L 204 362 C 197 359 194 367 194 382 C 194 397 197 405 204 402 L 247 386 Z" fill="url(#rubyGrad)" stroke="#5D0A15" stroke-width="1.5"></path>
+    <path d="M 265 382 L 308 362 C 315 359 318 367 318 382 C 318 397 315 405 308 402 L 265 386 Z" fill="url(#rubyGrad)" stroke="#5D0A15" stroke-width="1.5"></path>
+    <!-- Inner Crease Folds -->
+    <path d="M 246 383 L 210 375 M 246 385 L 210 392" stroke="url(#rubyDark)" stroke-width="2.5" stroke-linecap="round" opacity="0.65"></path>
+    <path d="M 266 383 L 302 375 M 266 385 L 302 392" stroke="url(#rubyDark)" stroke-width="2.5" stroke-linecap="round" opacity="0.65"></path>
+    <!-- Center Gold Knot -->
+    <rect x="242" y="368" width="28" height="31" rx="9" fill="url(#goldOuter)" stroke="#623905" stroke-width="1.5"></rect>
+    <rect x="247" y="372" width="6" height="19" rx="3" fill="#FFF7CA" opacity="0.5"></rect>
+  </g>
+
+  <!-- Tilted Silk Top Hat -->
+  <g transform="translate(256, 238) rotate(-8)">
+    <!-- Forehead Cast Shadow -->
+    <ellipse cx="0" cy="6" rx="88" ry="12" fill="#040B09" opacity="0.52"></ellipse>
+    <!-- Sweeping Curved Brim -->
+    <path d="M -112 -4 C -112 22 112 22 112 -4 C 112 -24 -112 -24 -112 -4 Z" fill="url(#hatBrim)" stroke="#485E6B" stroke-width="1.5"></path>
+    <path d="M -102 -7 C -60 -21 60 -21 102 -7" fill="none" stroke="#6F8C9E" stroke-width="2" opacity="0.45"></path>
+
+    <!-- Tapered Crown -->
+    <path d="M -60 -6 C -64 -52 -68 -92 -76 -130 C -35 -140 35 -140 76 -130 C 68 -92 64 -52 60 -6 Z" fill="url(#hatSilk)" stroke="#0A0F12" stroke-width="1.5"></path>
+    <!-- Top Cap Bevel -->
+    <ellipse cx="0" cy="-130" rx="76" ry="11" fill="#32424D" stroke="#5E7B8C" stroke-width="1.5" opacity="0.88"></ellipse>
+    <!-- Left Vertical Silk Sheen -->
+    <path d="M -46 -34 L -56 -123 L -36 -127 L -28 -32 Z" fill="#FFFFFF" opacity="0.1"></path>
+
+    <!-- Brushed Gold Hatband -->
+    <path d="M -61 -8 C -25 2 25 2 61 -8 L 63 -32 C 25 -22 -25 -22 -63 -32 Z" fill="url(#goldBand)" stroke="#623905" stroke-width="1.2"></path>
+    <path d="M -61 -30 C -25 -20 25 -20 61 -30" fill="none" stroke="#FFF4BE" stroke-width="1.4" opacity="0.7"></path>
+
+    <!-- Emerald Jewel Diamond Clasp -->
+    <path d="M 0 -22 L 10 -12.5 L 0 -3 L -10 -12.5 Z" fill="url(#goldOuter)" stroke="#5E3604" stroke-width="1.2"></path>
+    <path d="M 0 -19 L 7 -12.5 L 0 -6 L -7 -12.5 Z" fill="#10B981"></path>
+    <path d="M 0 -19 L 3.5 -12.5 L -3.5 -12.5 Z" fill="#A7F3D0" opacity="0.65"></path>
+  </g>
+
+  <!-- Polished Gold Monocle + Linked Chain -->
+  <g>
+    <!-- Tinted Glass Lens & Glare -->
+    <circle cx="293" cy="299" r="29" fill="#8BFCEB" opacity="0.13"></circle>
+    <g clip-path="url(#lensClip)">
+      <path d="M 270 332 L 306 266 L 315 266 L 279 332 Z" fill="#FFFFFF" opacity="0.32"></path>
+      <path d="M 285 332 L 321 266 L 325 266 L 289 332 Z" fill="#FFFFFF" opacity="0.18"></path>
+    </g>
+    <!-- Gold Rim Ring -->
+    <circle cx="293" cy="299" r="32" fill="none" stroke="url(#goldOuter)" stroke-width="6.5"></circle>
+    <circle cx="293" cy="299" r="35" fill="none" stroke="#5E3604" stroke-width="1" opacity="0.7"></circle>
+    <!-- Clasp Loop & Beaded Chain -->
+    <circle cx="329" cy="304" r="4.5" fill="url(#goldInner)" stroke="#5E3604" stroke-width="1.2"></circle>
+    <path d="M 332 308 Q 346 346 312 374" fill="none" stroke="url(#goldInner)" stroke-width="3.6" stroke-dasharray="4.2 3.8" stroke-linecap="round"></path>
+  </g>
+
+  <!-- Foreground Left Accent: 3D Isometric Ivory Die (1-2-3) -->
+  <g transform="translate(146, 362) rotate(-10)" filter="url(#softShadow)">
+    <ellipse cx="0" cy="28" rx="22" ry="7" fill="#040B09" opacity="0.45"></ellipse>
+    <path d="M 0 -24 L 24 -10 L 0 4 L -24 -10 Z" fill="url(#ivoryTop)"></path>
+    <path d="M -24 -10 L 0 4 L 0 30 L -24 16 Z" fill="url(#ivoryLeft)"></path>
+    <path d="M 0 4 L 24 -10 L 24 16 L 0 30 Z" fill="url(#ivoryRight)"></path>
+    <!-- Crisp Bevel Edge Highlight -->
+    <path d="M -24 -10 L 0 4 L 24 -10 M 0 4 L 0 30" fill="none" stroke="#FFFDF7" stroke-width="1.4" stroke-linejoin="round" opacity="0.85"></path>
+    <path d="M 0 -24 L 24 -10 L 24 16 L 0 30 L -24 16 L -24 -10 Z" fill="none" stroke="#6B6150" stroke-width="1.3" stroke-linejoin="round"></path>
+    <!-- Top Ruby Pip (1) -->
+    <ellipse cx="0" cy="-10" rx="5.2" ry="3.2" fill="#DC2626"></ellipse>
+    <ellipse cx="-1.5" cy="-10.8" rx="1.6" ry="0.8" fill="#FCA5A5" opacity="0.8"></ellipse>
+    <!-- Left Dark Pips (2) -->
+    <circle cx="-17" cy="2" r="3.1" fill="#1E293B"></circle>
+    <circle cx="-7" cy="18" r="3.1" fill="#1E293B"></circle>
+    <!-- Right Dark Pips (3) -->
+    <circle cx="7" cy="18" r="2.9" fill="#0F172A"></circle>
+    <circle cx="12" cy="10" r="2.9" fill="#0F172A"></circle>
+    <circle cx="17" cy="2" r="2.9" fill="#0F172A"></circle>
+  </g>
+
+  <!-- Foreground Right Accent: 3D Isometric Red Monopoly Hotel -->
+  <g transform="translate(368, 362) rotate(8)" filter="url(#softShadow)">
+    <ellipse cx="0" cy="28" rx="26" ry="7.5" fill="#040B09" opacity="0.48"></ellipse>
+    <!-- Walls -->
+    <path d="M -24 -2 L 4 12 L 4 30 L -24 16 Z" fill="url(#hotelLeft)" stroke="#5E081E" stroke-width="1.2" stroke-linejoin="round"></path>
+    <path d="M 4 12 L 24 0 L 24 18 L 4 30 Z" fill="url(#hotelRight)" stroke="#4C0519" stroke-width="1.2" stroke-linejoin="round"></path>
+    <!-- Right Gable End -->
+    <path d="M 4 12 L 24 0 L 14 -8 Z" fill="#881337" stroke="#4C0519" stroke-width="1.1" stroke-linejoin="round"></path>
+    <!-- Pitched Overhang Roof -->
+    <path d="M -27 -1 L 5 15 L 15 -9 L -15 -23 Z" fill="url(#hotelRoofL)" stroke="#7F1D1D" stroke-width="1.2" stroke-linejoin="round"></path>
+    <path d="M -15 -23 L 15 -9" stroke="#FECDD3" stroke-width="2" stroke-linecap="round" opacity="0.85"></path>
+    <!-- Glowing Windows (Left Wall) -->
+    <g fill="#FEF08A">
+      <path d="M -19 4 L -15 6 L -15 10 L -19 8 Z"></path>
+      <path d="M -11 8 L -7 10 L -7 14 L -11 12 Z"></path>
+      <path d="M -3 12 L 1 14 L 1 18 L -3 16 Z"></path>
+      <path d="M -19 11.5 L -15 13.5 L -15 17.5 L -19 15.5 Z"></path>
+      <path d="M -11 15.5 L -7 17.5 L -7 21.5 L -11 19.5 Z"></path>
+      <path d="M -3 19.5 L 1 21.5 L 1 25.5 L -3 23.5 Z"></path>
+    </g>
+    <!-- Gold Lobby Door (Right Wall) -->
+    <path d="M 11 25.5 L 11 16.5 L 16 13.5 L 16 22.5 Z" fill="#FFE082" stroke="#78350F" stroke-width="0.8"></path>
+  </g>
+
+  <!-- Crisp 4-Point Sparkle Glints -->
+  <g fill="#FFF9DB">
+    <path d="M 364 137 Q 364 152 379 152 Q 364 152 364 167 Q 364 152 349 152 Q 364 152 364 137 Z"></path>
+    <path d="M 134 196 Q 134 206 144 206 Q 134 206 134 216 Q 134 206 124 206 Q 134 206 134 196 Z" opacity="0.9"></path>
+    <path d="M 314 260 Q 314 268 322 268 Q 314 268 314 276 Q 314 268 306 268 Q 314 268 314 260 Z" fill="#FFFFFF"></path>
+    <path d="M 192 128 Q 192 134 198 134 Q 192 134 192 140 Q 192 134 186 134 Q 192 134 192 128 Z" opacity="0.85"></path>
+    <path d="M 116 320 Q 116 326 122 326 Q 116 326 116 332 Q 116 326 110 326 Q 116 326 116 320 Z" opacity="0.8"></path>
+  </g>
+</svg>

@@ -1,120 +1,65 @@
-import { createCanvas } from "@napi-rs/canvas";
-import { ensureFontsRegistered } from "./fonts.js";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createCanvas, Image } from "@napi-rs/canvas";
 import { encodePng } from "./png.js";
-import { KEYLINE_INK, KEYLINE_WHITE, mixHex, pickInk, THEME_PALETTES, withAlpha } from "./tokens.js";
 
 /**
- * Original, theme-independent brand mark for the bot avatar and README hero.
+ * Source for the theme-independent bot emblem and README hero.
  *
- * Deep-navy field (circle-crop safe), emerald geometric "M" built from two deed gables
- * with a die-pip diamond ornament, brass keyline ring. No third-party characters, no
- * board silhouette, no typography required. Reproducible on every platform.
+ * `assets/branding/bot-logo.svg` is the canonical artwork (a dapper bot in a top hat and
+ * monocle inside a gold coin ring of property colours). It is rasterized with Skia's SVG
+ * decoder, so gradients, filters and clip paths render without any host font or browser.
+ * The badge keeps transparent corners: Discord crops the 512 px avatar to a circle.
  */
-export function renderBrandAvatarPng(size = 512): Buffer {
-  ensureFontsRegistered();
-  const canvas = createCanvas(size, size);
-  const ctx = canvas.getContext("2d");
-  const p = THEME_PALETTES.modern;
-  const field = p.bannerBg; // deep navy
-  const emerald = p.centerAccent;
-  const brass = p.bannerBorder;
-  const scale = size / 512;
+export const BRAND_LOGO_FILE = "bot-logo.svg";
+export const BRAND_LOGO_RELATIVE_PATH = join("assets", "branding", BRAND_LOGO_FILE);
 
-  ctx.save();
-  ctx.scale(scale, scale);
-
-  // Field: full square so Discord's circle crop never shows transparent/white corners.
-  const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0, mixHex(field, KEYLINE_WHITE, 0.09));
-  grad.addColorStop(0.55, field);
-  grad.addColorStop(1, mixHex(field, KEYLINE_INK, 0.55));
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Soft inner glow behind the mark.
-  const glow = ctx.createRadialGradient(256, 248, 40, 256, 256, 240);
-  glow.addColorStop(0, withAlpha(emerald, 0.14));
-  glow.addColorStop(1, withAlpha(emerald, 0));
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(256, 256, 244, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Brass keyline ring (sits inside Discord's circular crop).
-  ctx.beginPath();
-  ctx.arc(256, 256, 232, 0, Math.PI * 2);
-  ctx.lineWidth = 9;
-  ctx.strokeStyle = brass;
-  ctx.stroke();
-
-  // Die-pip / gable diamond ornament above the M.
-  const diamondY = 118;
-  ctx.save();
-  ctx.translate(256, diamondY);
-  ctx.rotate(Math.PI / 4);
-  ctx.fillStyle = brass;
-  ctx.fillRect(-13, -13, 26, 26);
-  ctx.restore();
-
-  // Emerald geometric "M": two deed-gable peaks with a central valley.
-  const traceM = (): void => {
-    ctx.beginPath();
-    ctx.moveTo(138, 372);
-    ctx.lineTo(138, 196);
-    ctx.lineTo(178, 150);
-    ctx.lineTo(256, 242);
-    ctx.lineTo(334, 150);
-    ctx.lineTo(374, 196);
-    ctx.lineTo(374, 372);
-    ctx.lineTo(326, 372);
-    ctx.lineTo(326, 244);
-    ctx.lineTo(256, 320);
-    ctx.lineTo(186, 244);
-    ctx.lineTo(186, 372);
-    ctx.closePath();
-  };
-
-  // Subtle low-offset shadow for depth (not a hard offset stamp).
-  ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.5)";
-  ctx.shadowBlur = 16;
-  ctx.shadowOffsetY = 8;
-  traceM();
-  ctx.fillStyle = emerald;
-  ctx.fill();
-  ctx.restore();
-
-  // Inner highlight line on the gable slopes for a die-bevel feel.
-  ctx.save();
-  ctx.strokeStyle = withAlpha(KEYLINE_WHITE, 0.22);
-  ctx.lineWidth = 5;
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(142, 194);
-  ctx.lineTo(178, 155);
-  ctx.lineTo(256, 247);
-  ctx.lineTo(334, 155);
-  ctx.lineTo(370, 194);
-  ctx.stroke();
-  ctx.restore();
-
-  // Small brass die-pip at the valley of the M (a nod to the tabletop).
-  ctx.beginPath();
-  ctx.arc(256, 300, 13, 0, Math.PI * 2);
-  ctx.fillStyle = brass;
-  ctx.fill();
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = withAlpha(field, 0.85);
-  ctx.stroke();
-
-  ctx.restore();
-  return encodePng(canvas);
+function walkUpForLogo(startDir: string, maxDepth = 12): string | null {
+  let dir = resolve(startDir);
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    const candidate = join(dir, BRAND_LOGO_RELATIVE_PATH);
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
 }
 
-/** Palette values used by the avatar, exported for tests/system sheet. */
-export const BRAND_MARK_COLORS = {
-  field: THEME_PALETTES.modern.bannerBg,
-  emerald: THEME_PALETTES.modern.centerAccent,
-  brass: THEME_PALETTES.modern.bannerBorder,
-  inkOnEmerald: pickInk(THEME_PALETTES.modern.centerAccent),
-} as const;
+/**
+ * Resolves the emblem SVG from the repository: walk up from this module (src/render or
+ * dist/render) and then from the current working directory.
+ */
+export function resolveBrandLogoPath(): string {
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  const found = walkUpForLogo(moduleDir) ?? walkUpForLogo(process.cwd());
+  if (!found) {
+    throw new Error(
+      `[render] Could not find ${BRAND_LOGO_RELATIVE_PATH}. Run asset generation from the repository root ` +
+        `(the SVG lives beside the generated bot-pfp.png).`,
+    );
+  }
+  return found;
+}
+
+/**
+ * Renders the bot emblem at `size` x `size` from the bundled SVG source. Synchronous and
+ * deterministic; used by `scripts/generate-assets.ts` (512 px avatar) and tests
+ * (32/48/64/128 px). The corners stay transparent by design.
+ */
+export function renderBrandAvatarPng(size = 512): Buffer {
+  if (!Number.isInteger(size) || size <= 0 || size > 4096) {
+    throw new Error(`[render] Invalid avatar size: ${String(size)} (expected a positive integer up to 4096).`);
+  }
+  const svg = readFileSync(resolveBrandLogoPath());
+  const image = new Image();
+  image.src = svg;
+  if (!image.width || !image.height) {
+    throw new Error(`[render] Failed to decode ${BRAND_LOGO_FILE}.`);
+  }
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(image, 0, 0, size, size);
+  return encodePng(canvas);
+}

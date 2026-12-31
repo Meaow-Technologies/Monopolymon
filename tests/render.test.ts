@@ -92,7 +92,7 @@ describe("board renderer & guild theme store", () => {
     }
   });
 
-  it("renders the original brand avatar at 512 and Discord sizes", async () => {
+  it("renders the bot emblem avatar from its SVG source at 512 and Discord sizes", async () => {
     for (const size of [512, 64, 48, 32]) {
       const png = renderBrandAvatarPng(size);
       expect(png.subarray(0, 8)).toEqual(PNG_MAGIC);
