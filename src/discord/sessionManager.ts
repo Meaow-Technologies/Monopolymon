@@ -33,6 +33,8 @@ import {
   findCompany,
   formatLevelStars,
   getCompany,
+  getCurrentPlayer,
+  getPlayer,
   handleTimeout,
   mortgageProperty,
   passAuction,
@@ -54,6 +56,7 @@ import {
   type BotDifficulty,
   type GameMode,
   type PlayerCreateInput,
+  type TradeOffer,
 } from "../engine/index.js";
 import { GuildThemeStore, isBoardThemeId, renderBoardPng } from "../render/index.js";
 import {
@@ -66,7 +69,12 @@ import {
   type LeaderboardSort,
   type PlayerProfileStore,
 } from "./profileStore.js";
-import type { ActiveGameSession, LobbyState, TradeDraft } from "./types.js";
+import type {
+  ActiveGameSession,
+  LobbyState,
+  TradeDraft,
+  TradeOfferSnapshot,
+} from "./types.js";
 import {
   ALL_PROPERTIES_TARGET,
   buildActionRows,
@@ -75,10 +83,12 @@ import {
   buildAuctionClosedMessage,
   buildAuctionMessage,
   buildCompanyEmbed,
+  buildCustomRulesPanel,
   buildCustomRulesModal,
   buildGameRewardsEmbed,
   buildGameView,
   buildLeaderboardEmbed,
+  buildLobbyRulesView,
   buildLobbyView,
   buildManagePortfolioView,
   buildMortgageMenuView,
@@ -89,18 +99,28 @@ import {
   buildRentCalcEmbed,
   buildRollLandingMessage,
   buildRulesEmbed,
+  buildRulesTopicRow,
   buildStatusView,
+  buildSurrenderConfirmView,
   buildTradeBuilderView,
+  buildTradeOfferMessage,
+  buildTradeOfferSettledView,
   buildUpgradeMenuView,
   formatAuctionTimerContent,
+  formatModeName,
   formatTurnTimerContent,
+  type CustomRulesPage,
   type PortfolioActionMode,
   type RenderedMessage,
+  type TradeSettlementStatus,
 } from "./views.js";
 
 const BOT_STEP_INTERVAL_MS = 1200;
 const TIMER_EDIT_INTERVAL_MS = 4000;
 const TICK_INTERVAL_MS = 1000;
+const GENERIC_ACTION_ERROR =
+  "That action couldn't be completed. Please try again — if it keeps happening, use /mp-status or ask the host to restart the game.";
+const MAX_PENDING_TRADES = 3;
 
 /**
  * Coordinates active Discord lobbies, live games, timers, AI bot stepping,
@@ -171,7 +191,7 @@ export class MonopolySessionManager {
       if (interaction.isRepliable()) {
         if (!interaction.replied && !interaction.deferred) {
           await interaction.reply({
-            content: "Something went wrong while handling that action.",
+            content: GENERIC_ACTION_ERROR,
             flags: MessageFlags.Ephemeral,
           }).catch((replyErr: unknown) => {
             console.error("Failed to send interaction error reply:", this.errorMessage(replyErr));
@@ -185,14 +205,14 @@ export class MonopolySessionManager {
             interaction.isButton() || interaction.isStringSelectMenu() || interaction.isModalSubmit();
           if (isComponent) {
             await interaction.followUp({
-              content: "Something went wrong while handling that action.",
+              content: GENERIC_ACTION_ERROR,
               flags: MessageFlags.Ephemeral,
             }).catch((followErr: unknown) => {
               console.error("Failed to send interaction error follow-up:", this.errorMessage(followErr));
             });
           } else {
             await interaction.editReply({
-              content: "Something went wrong while handling that action.",
+              content: GENERIC_ACTION_ERROR,
             }).catch((editErr: unknown) => {
               console.error("Failed to send interaction error follow-up:", this.errorMessage(editErr));
             });
@@ -329,24 +349,26 @@ export class MonopolySessionManager {
       case "mp-help": {
         await interaction.reply({
           embeds: [
-            buildRulesEmbed("overview").setTitle("🎲 Monopolymon Commands").setDescription(
+            buildRulesEmbed("overview").setTitle("🎲 Monopolymon help").setDescription(
               [
-                "• `/mp-create [mode] [thread]` — Open a game lobby (Classic, Speed, Showdown, 2v2, Custom)",
-                "• `/mp-join` — Join the active lobby in this channel/thread",
-                "• `/mp-leave` — Leave the active lobby in this channel/thread",
-                "• `/mp-status` — View the live board privately with Trade, Properties & Mortgage menus",
-                "• `/mp-trade` — Open the private Trade Builder",
-                "• `/mp-properties [player] [all]` — Peek at your own or any player's property list & deed cards",
-                "• `/mp-mortgage` — Mortgage or unmortgage your properties privately",
-                "• `/mp-theme <modern|vintage>` — Switch this server's board theme *(Manage Server or Admin)*",
-                "• `/mp-company <name>` — Inspect any company deed & rent table",
-                "• `/mp-calc <name>` — Quick rent calculator",
-                "• `/mp-rules [topic]` — Read rules (including custom auctions!)",
-                "• `/mp-stop` — Stop the active lobby/game in this channel",
-                "• `/mp-ping` — Check bot latency, WebSocket ping & uptime",
-                "• `/mp-profile [player]` — View XP, level, win rate & lifetime stats",
-                "• `/mp-achievements [player]` — View unlocked & locked gameplay achievements",
-                "• `/mp-leaderboard [sort]` — Top players by XP, wins, or net worth",
+                "**New here?**",
+                "1. `/mp-create` — open a lobby, pick a mode, then share the channel. Others `/mp-join` (or press **Join**); add a bot if you need a seat.",
+                "2. The host presses **Start Game**. Each turn message shows what to do; **More actions…** holds Manage, Trade, Companies, Pause, Surrender and Rules.",
+                "3. Roll Dice to move. Buy a company or decline to auction it. Timers auto-play at 0; 3 missed turns in a row bankrupt a player.",
+                "",
+                "**On your turn**",
+                "• **Roll Dice / Roll Doubles** moves you. **Manage** builds branches & Corporations, sells, mortgages, or unmortgages. **Trade** proposes a deal.",
+                "• **Buy** buys the company; **Decline → Auction** sends it to a round-robin auction.",
+                "• **Raise cash** during debt opens Sell & Mortgage first. **More actions… → Surrender** asks for confirmation first.",
+                "",
+                "**Commands**",
+                "**Play:** `/mp-create [mode] [thread]` · `/mp-join` · `/mp-leave` · `/mp-status` · `/mp-stop`",
+                "**Table:** `/mp-trade` · `/mp-properties [player] [all]` · `/mp-mortgage` · `/mp-rules [topic]`",
+                "**Reference:** `/mp-company <name>` · `/mp-calc <name>` · `/mp-theme <modern|vintage>` (Manage Server or Administrator)",
+                "**Profile:** `/mp-profile [player]` · `/mp-achievements [player]` · `/mp-leaderboard [sort]`",
+                "**Other:** `/mp-ping` · `/mp-help`",
+                "",
+                "Game over? Run a rematch with `/mp-create` and track your progress with `/mp-profile`.",
               ].join("\n"),
             ),
           ],
@@ -431,7 +453,7 @@ export class MonopolySessionManager {
             return;
           }
           await interaction.reply({
-            content: `✅ You joined the **${lobby.mode.toUpperCase()}** lobby!`,
+            content: `✅ You joined the **${formatModeName(lobby.mode)}** lobby.`,
             flags: MessageFlags.Ephemeral,
           });
           await this.repostLobbyMessage(lobby);
@@ -477,7 +499,7 @@ export class MonopolySessionManager {
         const session = this.getActiveSession(interaction.channelId);
         if (!session) {
           await interaction.reply({
-            content: "There is no active game in this channel/thread.",
+            content: "There is no active game in this channel/thread. Start one with `/mp-create`.",
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -491,7 +513,7 @@ export class MonopolySessionManager {
         const session = this.getActiveSession(interaction.channelId);
         if (!session) {
           await interaction.reply({
-            content: "There is no active game in this channel/thread.",
+            content: "There is no active game in this channel/thread. Start one with `/mp-create`.",
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -522,7 +544,7 @@ export class MonopolySessionManager {
         const session = this.getActiveSession(interaction.channelId);
         if (!session) {
           await interaction.reply({
-            content: "There is no active game in this channel/thread.",
+            content: "There is no active game in this channel/thread. Start one with `/mp-create`.",
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -555,7 +577,7 @@ export class MonopolySessionManager {
         const session = this.getActiveSession(interaction.channelId);
         if (!session) {
           await interaction.reply({
-            content: "There is no active game in this channel/thread.",
+            content: "There is no active game in this channel/thread. Start one with `/mp-create`.",
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -569,7 +591,12 @@ export class MonopolySessionManager {
 
       case "mp-rules": {
         const topic = (interaction.options.getString("topic") ?? "overview") as RuleTopicId;
-        await interaction.reply({ embeds: [buildRulesEmbed(topic)], flags: MessageFlags.Ephemeral });
+        const session = this.getActiveSession(interaction.channelId);
+        await interaction.reply({
+          embeds: [buildRulesEmbed(topic, session?.state.rules)],
+          components: [buildRulesTopicRow(topic, session?.id ?? null)],
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
 
@@ -579,7 +606,7 @@ export class MonopolySessionManager {
         if (!company) {
           const shown = query.length > 80 ? `${query.slice(0, 80)}…` : query;
           await interaction.reply({
-            content: `No company found matching "${shown}".`,
+            content: `No company found matching "${shown}". Try a name like Apple, Tesla, or Visa.`,
             flags: MessageFlags.Ephemeral,
             allowedMentions: { parse: [] },
           });
@@ -595,7 +622,7 @@ export class MonopolySessionManager {
         if (!company) {
           const shown = query.length > 80 ? `${query.slice(0, 80)}…` : query;
           await interaction.reply({
-            content: `No company found matching "${shown}".`,
+            content: `No company found matching "${shown}". Try a name like Apple, Tesla, or Visa.`,
             flags: MessageFlags.Ephemeral,
             allowedMentions: { parse: [] },
           });
@@ -615,7 +642,8 @@ export class MonopolySessionManager {
         }
         if (!canManageServerTheme(interaction.memberPermissions)) {
           await interaction.reply({
-            content: "Only server moderators with **Manage Server** or **Administrator** permission can change the board theme.",
+            content:
+              "You need the **Manage Server** or **Administrator** permission to change the board theme. Ask a server admin to update it.",
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -656,7 +684,8 @@ export class MonopolySessionManager {
           interaction.user.id === hostId || canManageServerTheme(interaction.memberPermissions);
         if (!isAllowed) {
           await interaction.reply({
-            content: "Only the game host or a server moderator can stop this game.",
+            content:
+              "Only the game host or someone with **Manage Server** or **Administrator** permission can stop this game.",
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -673,6 +702,9 @@ export class MonopolySessionManager {
             this.disableMessageButtons(session.channelId, session.auctionMessageId),
           ]);
           session.auctionMessageId = null;
+          session.auctionImage = null;
+          session.tradeMessageIds?.clear();
+          session.tradeOfferSnapshots?.clear();
         }
         if (lobby) {
           await this.disableMessageButtons(lobby.channelId, lobby.messageId);
@@ -733,6 +765,7 @@ export class MonopolySessionManager {
           }
 
           let threadCreated = false;
+          let threadFallback = false;
           if (useThread && interaction.channel && interaction.channel.type === ChannelType.GuildText) {
             try {
               targetChannel = await interaction.channel.threads.create({
@@ -742,6 +775,7 @@ export class MonopolySessionManager {
               threadCreated = true;
             } catch {
               targetChannel = interaction.channel;
+              threadFallback = true;
             }
           }
 
@@ -751,7 +785,7 @@ export class MonopolySessionManager {
             if (this.isChannelOccupied(targetChannel.id)) {
               await interaction.editReply({
                 content: useThread
-                  ? "Could not create a thread, and a lobby or game is already active in this channel. Use `/mp-stop` first."
+                  ? "I couldn't create a thread (check the bot's Create Public Threads permission), and a lobby or game is already active in this channel. Use `/mp-stop` first or run it in this channel."
                   : "A lobby or game is already active in this channel. Use `/mp-stop` first or pass `thread:true`.",
               });
               return;
@@ -797,6 +831,8 @@ export class MonopolySessionManager {
             themeId: this.themeStore.getThemeId(interaction.guildId),
             casinoPicks: new Map(),
             tradeDrafts: new Map(),
+            tradeMessageIds: new Map(),
+            tradeOfferSnapshots: new Map(),
             lastBotStepAtMs: 0,
             lastTimerEditAtMs: nowMs,
             // Hold the session lock until the first board message is sent so a tick cannot
@@ -809,7 +845,7 @@ export class MonopolySessionManager {
 
           try {
             await interaction.editReply({
-              content: `🧪 Started **${mode.toUpperCase()}** dev test (${includeMe ? "you + " : ""}${botCount} ${difficulty.toUpperCase()} bot${botCount === 1 ? "" : "s"})${targetChannel.id !== interaction.channelId ? ` in <#${targetChannel.id}>` : ""}!`,
+              content: `🧪 Started **${formatModeName(mode)}** dev test (${includeMe ? "you + " : ""}${botCount} ${difficulty} bot${botCount === 1 ? "" : "s"})${targetChannel.id !== interaction.channelId ? ` in <#${targetChannel.id}>` : ""}.${threadFallback ? " I couldn't create a thread, so this test is running in this channel instead." : ""}`,
             });
             const published = await this.sendFreshGameMessage(session, await buildGameView(session, nowMs));
             if (!published) throw new Error("Failed to send initial game board message");
@@ -832,6 +868,7 @@ export class MonopolySessionManager {
         const lobbyId = `m${this.nextId++}`;
         let targetChannel: TextBasedChannel | null = interaction.channel;
         let threadCreated = false;
+        let threadFallback = false;
 
         // Thread creation can exceed Discord's 3s acknowledgement window; defer when threading.
         if (useThread) {
@@ -861,12 +898,13 @@ export class MonopolySessionManager {
           } catch {
             // Fall back to current channel if bot lacks CreatePublicThreads permission
             targetChannel = interaction.channel;
+            threadFallback = true;
           }
         }
 
         if (!threadCreated && this.isChannelOccupied(interaction.channelId)) {
           const content = useThread
-            ? "Could not create a thread, and a lobby or game is already active in this channel. Use `/mp-stop` first."
+            ? "I couldn't create a thread (check the bot's Create Public Threads permission), and a lobby or game is already active in this channel. Use `/mp-stop` first or run it in this channel."
             : "A lobby or game is already active in this channel. Use `/mp-stop` first or enable `thread:true`.";
           if (useThread) {
             await interaction.editReply({ content });
@@ -919,8 +957,8 @@ export class MonopolySessionManager {
           await interaction.editReply({
             content:
               targetChannel.id === interaction.channelId
-                ? `Created a **${mode.toUpperCase()}** lobby in this channel!`
-                : `Created a **${mode.toUpperCase()}** lobby in <#${targetChannel.id}>!`,
+                ? `Created a **${formatModeName(mode)}** lobby in this channel.${threadFallback ? " I couldn't create a thread, so the lobby is here instead." : ""}`
+                : `Created a **${formatModeName(mode)}** lobby in <#${targetChannel.id}>.`,
           });
         }
         return;
@@ -947,6 +985,11 @@ export class MonopolySessionManager {
       return;
     }
 
+    if (scope === "crules") {
+      await this.handleCustomRulesButton(interaction, parts);
+      return;
+    }
+
     if (
       scope === "game" ||
       scope === "auc" ||
@@ -957,12 +1000,16 @@ export class MonopolySessionManager {
       scope === "tb" ||
       scope === "prop" ||
       scope === "upg" ||
-      scope === "mgr"
+      scope === "mgr" ||
+      scope === "surrender"
     ) {
       const sessionId = parts[parts.length - 1]!;
       const session = this.sessions.get(sessionId);
       if (!session || session.stopped) {
-        await interaction.reply({ content: "This game has ended or expired.", flags: MessageFlags.Ephemeral });
+        await interaction.reply({
+          content: "This game has ended or expired. Start a new one with `/mp-create`.",
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
 
@@ -977,7 +1024,8 @@ export class MonopolySessionManager {
         (scope === "upg" && action === "open") ||
         (scope === "mgr" && (action === "menu" || action === "back")) ||
         (scope === "auc" && action === "custom") ||
-        (scope === "tb" && action === "cash");
+        (scope === "tb" && action === "cash") ||
+        (scope === "surrender" && action === "cancel");
 
       if (isReadOnlyMenu) {
         await this.handleSessionButton(interaction, session, scope, parts);
@@ -1014,6 +1062,10 @@ export class MonopolySessionManager {
     return null;
   }
 
+  private lobbyHostName(lobby: LobbyState): string {
+    return lobby.players.find((p) => p.id === lobby.hostId)?.name ?? "the host";
+  }
+
   private tryLeaveLobby(lobby: LobbyState, userId: string): "not_in_lobby" | "left" | "cancelled" {
     const idx = lobby.players.findIndex((p) => p.id === userId);
     if (idx === -1) return "not_in_lobby";
@@ -1044,7 +1096,10 @@ export class MonopolySessionManager {
     await this.enqueueLobby(lobbyId, async () => {
       const lobby = this.lobbies.get(lobbyId);
       if (!lobby) {
-        await interaction.reply({ content: "This lobby is no longer active.", flags: MessageFlags.Ephemeral });
+        await interaction.reply({
+          content: "This lobby has ended or expired. Start a new one with `/mp-create`.",
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
       const themeId = this.themeStore.getThemeId(lobby.guildId);
@@ -1085,7 +1140,10 @@ export class MonopolySessionManager {
         case "team": {
           const player = lobby.players.find((p) => p.id === interaction.user.id);
           if (!player) {
-            await interaction.reply({ content: "Join the lobby first to pick a team.", flags: MessageFlags.Ephemeral });
+            await interaction.reply({
+              content: "Join the lobby first to pick a team.",
+              flags: MessageFlags.Ephemeral,
+            });
             return;
           }
           player.team = player.team === 0 ? 1 : 0;
@@ -1095,16 +1153,28 @@ export class MonopolySessionManager {
 
         case "addbot": {
           if (interaction.user.id !== lobby.hostId) {
-            await interaction.reply({ content: "Only the host can add bots.", flags: MessageFlags.Ephemeral });
+            await interaction.reply({
+              content: `Only the host (${this.lobbyHostName(lobby)}) can add bots.`,
+              flags: MessageFlags.Ephemeral,
+            });
             return;
           }
           const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder().setCustomId(`mono:botdiff:easy:${lobby.id}`).setLabel("Easy Bot").setStyle(ButtonStyle.Secondary),
-            new ButtonBuilder().setCustomId(`mono:botdiff:normal:${lobby.id}`).setLabel("Normal Bot").setStyle(ButtonStyle.Primary),
-            new ButtonBuilder().setCustomId(`mono:botdiff:hard:${lobby.id}`).setLabel("Hard Bot").setStyle(ButtonStyle.Danger),
+            new ButtonBuilder()
+              .setCustomId(`mono:botdiff:easy:${lobby.id}`)
+              .setLabel("Easy bot")
+              .setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder()
+              .setCustomId(`mono:botdiff:normal:${lobby.id}`)
+              .setLabel("Normal bot")
+              .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+              .setCustomId(`mono:botdiff:hard:${lobby.id}`)
+              .setLabel("Hard bot")
+              .setStyle(ButtonStyle.Secondary),
           );
           await interaction.reply({
-            content: "Choose AI difficulty for the bot seat:",
+            content: "Choose a difficulty for the new bot:",
             components: [row],
             flags: MessageFlags.Ephemeral,
           });
@@ -1113,31 +1183,68 @@ export class MonopolySessionManager {
 
         case "rmbot": {
           if (interaction.user.id !== lobby.hostId) {
-            await interaction.reply({ content: "Only the host can remove bots.", flags: MessageFlags.Ephemeral });
+            await interaction.reply({
+              content: `Only the host (${this.lobbyHostName(lobby)}) can remove bots.`,
+              flags: MessageFlags.Ephemeral,
+            });
             return;
           }
+          let removedName: string | null = null;
           for (let i = lobby.players.length - 1; i >= 0; i--) {
             if (lobby.players[i]!.isBot) {
+              removedName = lobby.players[i]!.name;
               lobby.players.splice(i, 1);
               break;
             }
           }
-          await interaction.update(buildLobbyView(lobby, themeId));
+          if (!removedName) {
+            await interaction.reply({ content: "There is no bot to remove.", flags: MessageFlags.Ephemeral });
+            return;
+          }
+          await interaction.reply({
+            content: `Removed **${removedName}** from the lobby.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          await this.updateLobbyMessage(lobby);
           return;
         }
 
         case "custom": {
           if (interaction.user.id !== lobby.hostId) {
-            await interaction.reply({ content: "Only the host can configure custom rules.", flags: MessageFlags.Ephemeral });
+            await interaction.reply({
+              content: `Only the host (${this.lobbyHostName(lobby)}) can configure rules.`,
+              flags: MessageFlags.Ephemeral,
+            });
             return;
           }
-          await interaction.showModal(buildCustomRulesModal(lobby));
+          if (lobby.mode !== "custom") {
+            await interaction.reply({
+              content: "Custom rules can only be edited for a Custom mode lobby.",
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
+          await interaction.reply({
+            ...buildCustomRulesPanel(lobby, "money"),
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+
+        case "rules": {
+          await interaction.reply({
+            ...buildLobbyRulesView(lobby),
+            flags: MessageFlags.Ephemeral,
+          });
           return;
         }
 
         case "cancel": {
           if (interaction.user.id !== lobby.hostId && !canManageServerTheme(interaction.memberPermissions)) {
-            await interaction.reply({ content: "Only the host or a moderator can cancel the lobby.", flags: MessageFlags.Ephemeral });
+            await interaction.reply({
+              content: `Only the host (${this.lobbyHostName(lobby)}) or someone with **Manage Server** or **Administrator** permission can cancel this lobby.`,
+              flags: MessageFlags.Ephemeral,
+            });
             return;
           }
           this.lobbies.delete(lobby.id);
@@ -1147,7 +1254,10 @@ export class MonopolySessionManager {
         }
 
         default: {
-          await interaction.reply({ content: "That lobby action is not available right now.", flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content: "That lobby button is from an older lobby. Use the latest lobby message or `/mp-create` to start a new one.",
+            flags: MessageFlags.Ephemeral,
+          });
           return;
         }
       }
@@ -1164,17 +1274,24 @@ export class MonopolySessionManager {
   ): Promise<void> {
     const lobby = this.lobbies.get(lobbyId);
     if (!lobby) {
-      await interaction.reply({ content: "This lobby is no longer active.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: "This lobby has ended or expired. Start a new one with `/mp-create`.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     if (interaction.user.id !== lobby.hostId) {
-      await interaction.reply({ content: "Only the host can start the game.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: `Only the host (${this.lobbyHostName(lobby)}) can start the game.`,
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     const rules = createRulesConfig(lobby.mode, lobby.customRules);
     if (lobby.players.length < rules.minPlayers || lobby.players.length > rules.maxPlayers) {
+      const needed = Math.max(0, rules.minPlayers - lobby.players.length);
       await interaction.reply({
-        content: `${lobby.mode.toUpperCase()} requires ${rules.minPlayers}-${rules.maxPlayers} players.`,
+        content: `${formatModeName(lobby.mode)} needs ${rules.minPlayers}–${rules.maxPlayers} players — ${needed} more needed (or add a bot).`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -1202,6 +1319,8 @@ export class MonopolySessionManager {
       themeId,
       casinoPicks: new Map(),
       tradeDrafts: new Map(),
+      tradeMessageIds: new Map(),
+      tradeOfferSnapshots: new Map(),
       lastBotStepAtMs: 0,
       lastTimerEditAtMs: Date.now(),
       // Hold the session lock until the initial board message is sent so a tick cannot act
@@ -1222,7 +1341,7 @@ export class MonopolySessionManager {
       }
       if (acknowledged) {
         await interaction.editReply({
-          content: `🎮 **${lobby.mode.toUpperCase()}** game started!`,
+          content: `🎮 **${formatModeName(lobby.mode)}** game started!`,
           embeds: [],
           components: [],
         }).catch((err: unknown) => {
@@ -1236,7 +1355,7 @@ export class MonopolySessionManager {
         });
       } else {
         await interaction.reply({
-          content: `🎮 **${lobby.mode.toUpperCase()}** game started!`,
+          content: `🎮 **${formatModeName(lobby.mode)}** game started!`,
           flags: MessageFlags.Ephemeral,
         }).catch((err: unknown) => {
           this.logDiscordFailure("send lobby start reply", session, session.channelId, null, err);
@@ -1266,20 +1385,32 @@ export class MonopolySessionManager {
   ): Promise<void> {
     const lobby = this.lobbies.get(lobbyId);
     if (!lobby) {
-      await interaction.reply({ content: "Lobby no longer active.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: "This lobby has ended or expired. Start a new one with `/mp-create`.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     if (interaction.user.id !== lobby.hostId) {
-      await interaction.reply({ content: "Only the host can add bots.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: `Only the host (${this.lobbyHostName(lobby)}) can add bots.`,
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     if (difficulty !== "easy" && difficulty !== "normal" && difficulty !== "hard") {
-      await interaction.reply({ content: "Invalid bot difficulty.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: "Invalid bot difficulty. Choose Easy bot, Normal bot, or Hard bot.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     const rules = createRulesConfig(lobby.mode, lobby.customRules);
     if (lobby.players.length >= rules.maxPlayers) {
-      await interaction.update({ content: "Lobby is already full.", components: [] });
+      await interaction.update({
+        content: `This lobby is already full (${rules.maxPlayers} of ${rules.maxPlayers} players).`,
+        components: [],
+      });
       return;
     }
     const num = lobby.nextBotSeq++;
@@ -1292,8 +1423,249 @@ export class MonopolySessionManager {
       botDifficulty: difficulty,
       ...(rules.teamMode ? { team: team0Count <= team1Count ? (0 as const) : (1 as const) } : {}),
     });
-    await interaction.update({ content: `Added **${difficulty.toUpperCase()} Bot ${num}** to the lobby!`, components: [] });
+    await interaction.update({
+      content: `Added **${lobby.players[lobby.players.length - 1]!.name}** (${difficulty} bot) to the lobby.`,
+      components: [],
+    });
     await this.updateLobbyMessage(lobby);
+  }
+
+  private isManageActor(state: ActiveGameSession["state"], userId: string): boolean {
+    if (state.phase.kind === "debt") {
+      return state.phase.debtorId === userId || getCurrentPlayer(state).id === userId;
+    }
+    return getCurrentPlayer(state).id === userId;
+  }
+
+  private manageDenialText(session: ActiveGameSession, userId: string): string | null {
+    const { state } = session;
+    if (this.isManageActor(state, userId)) return null;
+    const current = getCurrentPlayer(state);
+    return `It's ${current.name}'s turn — only ${current.name} can manage companies right now. Use **Companies** to view yours, or /mp-status.`;
+  }
+
+  private staleMenuText(session: ActiveGameSession): string {
+    const current = getCurrentPlayer(session.state);
+    return `That menu is from an earlier turn — it's ${current.name}'s turn now. Reopen **Manage** or **Companies**.`;
+  }
+
+  private async replySurrenderConfirm(
+    interaction: ButtonInteraction | StringSelectMenuInteraction,
+    session: ActiveGameSession,
+    userId: string,
+  ): Promise<void> {
+    const player = getPlayer(session.state, userId);
+    if (!player || player.bankrupt) {
+      await interaction.reply({
+        content: "Only an active player in this game can surrender.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (session.state.phase.kind === "game_over") {
+      await interaction.reply({ content: "The game is already over.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    await interaction.reply({
+      ...buildSurrenderConfirmView(session, userId),
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  private async handleCustomRulesButton(
+    interaction: ButtonInteraction,
+    parts: string[],
+  ): Promise<void> {
+    const action = parts[2]!;
+    const lobbyId = parts[parts.length - 1]!;
+    await this.enqueueLobby(lobbyId, async () => {
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby) {
+        await interaction.reply({
+          content: "This lobby has ended or expired. Start a new one with `/mp-create`.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (interaction.user.id !== lobby.hostId) {
+        await interaction.reply({
+          content: `Only the host (${this.lobbyHostName(lobby)}) can configure rules.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (lobby.mode !== "custom") {
+        await interaction.reply({
+          content: "Custom rules can only be edited for a Custom mode lobby.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (action === "close") {
+        await interaction.update({
+          content: "Rules panel closed. Changes already applied to the lobby.",
+          embeds: [],
+          components: [],
+        });
+        return;
+      }
+      if (action === "page") {
+        const target: CustomRulesPage = parts[3] === "building" ? "building" : "money";
+        await interaction.update(buildCustomRulesPanel(lobby, target));
+        return;
+      }
+      if (action === "toggle") {
+        const field = parts[3];
+        const current = createRulesConfig("custom", lobby.customRules);
+        let notice: string;
+        if (field === "speed") {
+          const next = !current.speedDieEnabled;
+          lobby.customRules = { ...lobby.customRules, speedDieEnabled: next };
+          notice = `✅ Speed Die ${next ? "on" : "off"}.`;
+        } else if (field === "even") {
+          const next = !current.buildEvenly;
+          lobby.customRules = { ...lobby.customRules, buildEvenly: next };
+          notice = `✅ Even building ${next ? "on" : "off"}.`;
+        } else if (field === "one") {
+          const next = !current.oneBuildPerGroupPerTurn;
+          lobby.customRules = { ...lobby.customRules, oneBuildPerGroupPerTurn: next };
+          notice = `✅ One build per group per turn ${next ? "on" : "off"}.`;
+        } else {
+          await interaction.reply({
+            content: "That rules toggle isn't available. Reopen Configure Rules.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await this.updateLobbyMessage(lobby);
+        await interaction.update(buildCustomRulesPanel(lobby, "building", notice));
+        return;
+      }
+      await interaction.reply({
+        content: "That rules button is from an older panel. Reopen Configure Rules from the lobby.",
+        flags: MessageFlags.Ephemeral,
+      });
+    });
+  }
+
+  private async handleCustomRulesSelect(interaction: StringSelectMenuInteraction): Promise<void> {
+    const parts = interaction.customId.split(":");
+    const field = parts[2]!;
+    const lobbyId = parts[parts.length - 1]!;
+    const rawValue = interaction.values[0] ?? "";
+    await this.enqueueLobby(lobbyId, async () => {
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby) {
+        await interaction.reply({
+          content: "This lobby has ended or expired. Start a new one with `/mp-create`.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (interaction.user.id !== lobby.hostId) {
+        await interaction.reply({
+          content: `Only the host (${this.lobbyHostName(lobby)}) can configure rules.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (lobby.mode !== "custom") {
+        await interaction.reply({
+          content: "Custom rules can only be edited for a Custom mode lobby.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const current = createRulesConfig("custom", lobby.customRules);
+      const value = Number(rawValue);
+      let page: CustomRulesPage = field === "sellback" || field === "mortgage" ? "building" : "money";
+      let notice: string;
+      let nextCustom = { ...lobby.customRules };
+
+      if (field === "cash") {
+        if (!Number.isInteger(value) || value < 5000 || value > 50000 || value % 2500 !== 0) {
+          await interaction.reply({
+            content: "Starting cash must be between $5,000 and $50,000 in $2,500 steps. Nothing changed.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        nextCustom = { ...nextCustom, startingCash: value };
+        notice = `✅ Starting cash set to ${value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })}.`;
+      } else if (field === "timer") {
+        if (!Number.isInteger(value) || value < 30 || value > 120 || value % 15 !== 0) {
+          await interaction.reply({
+            content: "Turn timer must be between 30 and 120 seconds in 15-second steps. Nothing changed.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        nextCustom = { ...nextCustom, turnTimerSeconds: value };
+        notice = `✅ Turn timer set to ${value} seconds.`;
+      } else if (field === "salary") {
+        if (!Number.isInteger(value) || value < 10 || value > 120) {
+          await interaction.reply({
+            content: "Salary stop must be between 10 and 120 minutes. Nothing changed.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        nextCustom = { ...nextCustom, salaryStopMinutes: value };
+        if (current.rentTaxStartMinutes < value) {
+          nextCustom.rentTaxStartMinutes = value;
+          notice = `✅ Salary now stops at minute ${value}; rent tax start moved to minute ${value} so it isn't before salary stops.`;
+        } else {
+          notice = `✅ Salary stop set to minute ${value}.`;
+        }
+      } else if (field === "tax") {
+        if (!Number.isInteger(value) || value < 10 || value > 150) {
+          await interaction.reply({
+            content: "Rent tax start must be between 10 and 150 minutes. Nothing changed.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (value < current.salaryStopMinutes) {
+          await interaction.reply({
+            content: `Rent tax can't start before salary stops (minute ${current.salaryStopMinutes}). Pick minute ${current.salaryStopMinutes} or later. Nothing changed.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        nextCustom = { ...nextCustom, rentTaxStartMinutes: value };
+        notice = `✅ Rent tax start set to minute ${value}.`;
+      } else if (field === "sellback") {
+        if (value !== 0.5 && value !== 0.75 && value !== 1) {
+          await interaction.reply({
+            content: "Sell-back must be 50%, 75%, or 100%. Nothing changed.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        nextCustom = { ...nextCustom, buildingSellBackRatio: value as 0.5 | 0.75 | 1 };
+        notice = `✅ Sell-back set to ${Math.round(value * 100)}%.`;
+      } else if (field === "mortgage") {
+        if (!Number.isInteger(value) || value < 3 || value > 15) {
+          await interaction.reply({
+            content: "Mortgage expiry must be between 3 and 15 rounds. Nothing changed.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        nextCustom = { ...nextCustom, mortgageDurationRounds: value };
+        notice = `✅ Mortgages expire after ${value} rounds.`;
+      } else {
+        await interaction.reply({
+          content: "That rules control isn't available. Reopen Configure Rules from the lobby.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      lobby.customRules = nextCustom;
+      await this.updateLobbyMessage(lobby);
+      await interaction.update(buildCustomRulesPanel(lobby, page, notice));
+    });
   }
 
   private async handleSessionButton(
@@ -1309,12 +1681,69 @@ export class MonopolySessionManager {
     const { state } = session;
     const userId = interaction.user.id;
     const nowMs = Date.now();
+    const priorActorName = getCurrentPlayer(state).name;
     let res: ActionResult | null = null;
+
+    if (scope === "surrender") {
+      const action = parts[2]!;
+      if (action === "cancel") {
+        await interaction.update({
+          content: "Surrender cancelled. You're still in the game.",
+          embeds: [],
+          components: [],
+        });
+        return;
+      }
+      if (action === "confirm") {
+        const player = getPlayer(state, userId);
+        if (!player || player.bankrupt) {
+          await interaction.reply({
+            content: "Only an active player in this game can surrender.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const priorActorName = getCurrentPlayer(state).name;
+        const surrRes = surrender(state, userId, nowMs);
+        if (!surrRes.ok) {
+          await interaction.update({
+            content: `⚠️ ${surrRes.error ?? "Surrender failed."}`,
+            embeds: [],
+            components: [],
+          });
+          return;
+        }
+        await interaction.update({
+          content: "You surrendered and are now bankrupt.",
+          embeds: [],
+          components: [],
+        });
+        await this.dispatchSessionTransition(session, "game", "surrender", surrRes, nowMs, {
+          priorActorName,
+        });
+        this.cleanupIfEnded(session);
+        return;
+      }
+      await interaction.reply({
+        content: "That surrender prompt has expired. Choose Surrender again from More actions.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
 
     if (scope === "game") {
       const action = parts[2]!;
       if (action === "manage") {
-        await interaction.reply({ ...buildManagePortfolioView(session, userId), flags: MessageFlags.Ephemeral });
+        const denial = this.manageDenialText(session, userId);
+        if (denial) {
+          await interaction.reply({ content: denial, flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const debtMode = state.phase.kind === "debt" && state.phase.debtorId === userId;
+        await interaction.reply({
+          ...buildManagePortfolioView(session, userId, { debtMode }),
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
       if (action === "props") {
@@ -1361,7 +1790,10 @@ export class MonopolySessionManager {
       else if (action === "pauseyes") res = votePause(state, userId, true, nowMs);
       else if (action === "pauseno") res = votePause(state, userId, false, nowMs);
       else if (action === "resume") res = confirmResume(state, userId, nowMs);
-      else if (action === "surrender") res = surrender(state, userId, nowMs);
+      else if (action === "surrender") {
+        await this.replySurrenderConfirm(interaction, session, userId);
+        return;
+      }
     } else if (scope === "auc") {
       const action = parts[2]!;
       if (action === "custom") {
@@ -1369,14 +1801,15 @@ export class MonopolySessionManager {
           await interaction.reply({ content: "No auction is active.", flags: MessageFlags.Ephemeral });
           return;
         }
+        const bidLabel = `Bid amount (current $${state.phase.currentBid.toLocaleString()})`.slice(0, 45);
         const modal = new ModalBuilder()
           .setCustomId(`mono:modal:bid:${session.id}`)
-          .setTitle("Custom Auction Bid")
+          .setTitle("Custom auction bid")
           .addComponents(
             new ActionRowBuilder<TextInputBuilder>().addComponents(
               new TextInputBuilder()
                 .setCustomId("amount")
-                .setLabel(`Bid amount (current $${state.phase.currentBid.toLocaleString()})`)
+                .setLabel(bidLabel)
                 .setStyle(TextInputStyle.Short)
                 .setRequired(true),
             ),
@@ -1431,23 +1864,132 @@ export class MonopolySessionManager {
     } else if (scope === "trade") {
       const action = parts[2]!;
       const tradeId = parts[3]!;
-      if (action === "accept") res = acceptTrade(state, userId, tradeId, nowMs);
-      else if (action === "decline") res = declineTrade(state, userId, tradeId, nowMs);
-      else if (action === "cancel") res = cancelTrade(state, userId, tradeId, nowMs);
+      const trade = state.pendingTrades.find((t) => t.id === tradeId);
+      if (!trade) {
+        const staleSnapshot = session.tradeOfferSnapshots?.get(tradeId);
+        await interaction.reply({
+          content: "That trade offer has already closed — nothing to do.",
+          flags: MessageFlags.Ephemeral,
+        });
+        if (staleSnapshot) {
+          await this.settleInvalidTradeOffer(
+            session,
+            tradeId,
+            staleSnapshot,
+            "it already closed",
+          );
+        } else {
+          session.tradeMessageIds?.delete(tradeId);
+          session.tradeOfferSnapshots?.delete(tradeId);
+        }
+        return;
+      }
+      const proposer = getPlayer(state, trade.fromPlayerId);
+      const recipient = getPlayer(state, trade.toPlayerId);
+      if (action === "accept" || action === "decline") {
+        if (userId !== trade.toPlayerId) {
+          await interaction.reply({
+            content: `Only ${recipient?.name ?? "the recipient"} can ${action} this offer.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+      } else if (action === "cancel") {
+        if (userId !== trade.fromPlayerId) {
+          await interaction.reply({
+            content: `Only ${proposer?.name ?? "the proposer"} can withdraw this offer.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+      } else {
+        await interaction.reply({
+          content: "That trade button is no longer available.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const snapshot: TradeOfferSnapshot = {
+        id: trade.id,
+        fromPlayerId: trade.fromPlayerId,
+        toPlayerId: trade.toPlayerId,
+        offer: { cash: trade.offer.cash, properties: trade.offer.properties.slice() },
+        request: { cash: trade.request.cash, properties: trade.request.properties.slice() },
+      };
+      const tradeRes =
+        action === "accept"
+          ? acceptTrade(state, userId, tradeId, nowMs)
+          : action === "decline"
+            ? declineTrade(state, userId, tradeId, nowMs)
+            : cancelTrade(state, userId, tradeId, nowMs);
+      if (!tradeRes.ok) {
+        await interaction.reply({
+          content: `⚠️ ${tradeRes.error ?? "That trade action failed."}`,
+          flags: MessageFlags.Ephemeral,
+        });
+        this.recordSessionEvents(session, tradeRes.events);
+        const stillPending = state.pendingTrades.some((t) => t.id === tradeId);
+        if (!stillPending) {
+          await this.settleInvalidTradeOffer(
+            session,
+            tradeId,
+            snapshot,
+            tradeRes.error ?? "the terms changed",
+          );
+        }
+        return;
+      }
+      this.recordSessionEvents(session, tradeRes.events);
+      const status: TradeSettlementStatus =
+        action === "accept" ? "accepted" : action === "decline" ? "declined" : "withdrawn";
+      const actorName = getPlayer(state, userId)?.name;
+      await interaction.update(
+        buildTradeOfferSettledView(session, snapshot, status, actorName ? { actorName } : {}),
+      );
+      session.tradeMessageIds?.delete(tradeId);
+      session.tradeOfferSnapshots?.delete(tradeId);
+      return;
     } else if (scope === "mgr") {
       const action = parts[2]!;
       if (action === "back") {
+        if (!this.isManageActor(state, userId)) {
+          await interaction.reply({ content: this.staleMenuText(session), flags: MessageFlags.Ephemeral });
+          return;
+        }
         await interaction.update(buildManagePortfolioView(session, userId));
         return;
       }
       if (action === "menu") {
         const mode = parts[3] as PortfolioActionMode;
+        if (!["build", "sell", "mortgage", "unmortgage"].includes(mode)) {
+          await interaction.reply({
+            content: "That Manage button is from an older menu. Reopen Manage.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (!this.isManageActor(state, userId)) {
+          await interaction.reply({ content: this.staleMenuText(session), flags: MessageFlags.Ephemeral });
+          return;
+        }
         await interaction.update(buildPortfolioActionButtonsView(session, userId, mode));
         return;
       }
       if (action === "do") {
         const mode = parts[3] as PortfolioActionMode;
         const pos = Number(parts[4]);
+        if (!["build", "sell", "mortgage", "unmortgage"].includes(mode)) {
+          await interaction.reply({
+            content: "That Manage button is from an older menu. Reopen Manage.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (!this.isManageActor(state, userId)) {
+          await interaction.reply({ content: this.staleMenuText(session), flags: MessageFlags.Ephemeral });
+          return;
+        }
         if (!this.isValidPropertyPosition(session, pos)) {
           await interaction.reply({ content: "⚠️ Invalid property selection.", flags: MessageFlags.Ephemeral });
           return;
@@ -1456,6 +1998,8 @@ export class MonopolySessionManager {
         let mgrRes: ActionResult;
         if (mode === "build") {
           mgrRes = buildUpgrade(state, userId, pos, nowMs);
+        } else if (mode === "sell") {
+          mgrRes = sellBuilding(state, userId, pos, nowMs);
         } else if (mode === "mortgage") {
           mgrRes = mortgageProperty(state, userId, pos, nowMs);
         } else {
@@ -1468,9 +2012,11 @@ export class MonopolySessionManager {
         const notice =
           mode === "build"
             ? `✅ Built on **${comp.name}** (${formatLevelStars(state.properties[pos]!.buildingLevel)})!`
-            : mode === "mortgage"
-              ? `✅ Mortgaged **${comp.name}** (+$${comp.mortgageValue.toLocaleString()})!`
-              : `✅ Unmortgaged **${comp.name}**!`;
+            : mode === "sell"
+              ? `✅ Sold a building on **${comp.name}**.`
+              : mode === "mortgage"
+                ? `✅ Mortgaged **${comp.name}** (+$${comp.mortgageValue.toLocaleString()})!`
+                : `✅ Unmortgaged **${comp.name}**!`;
         await interaction.update(buildPortfolioActionButtonsView(session, userId, mode, notice));
         if (state.phase.kind === "auction") {
           await this.disableMessageButtons(session.channelId, session.messageId);
@@ -1483,6 +2029,10 @@ export class MonopolySessionManager {
     } else if (scope === "upg") {
       const action = parts[2]!;
       if (action === "open") {
+        if (!this.isManageActor(state, userId)) {
+          await interaction.reply({ content: this.manageDenialText(session, userId) ?? this.staleMenuText(session), flags: MessageFlags.Ephemeral });
+          return;
+        }
         await interaction.reply({
           ...buildUpgradeMenuView(session, userId),
           flags: MessageFlags.Ephemeral,
@@ -1491,6 +2041,10 @@ export class MonopolySessionManager {
       }
       if (action === "do") {
         const pos = Number(parts[3]);
+        if (!this.isManageActor(state, userId)) {
+          await interaction.reply({ content: this.staleMenuText(session), flags: MessageFlags.Ephemeral });
+          return;
+        }
         if (!this.isValidPropertyPosition(session, pos)) {
           await interaction.reply({ content: "⚠️ Invalid property selection.", flags: MessageFlags.Ephemeral });
           return;
@@ -1506,7 +2060,7 @@ export class MonopolySessionManager {
           buildUpgradeMenuView(
             session,
             userId,
-            `✅ Upgraded **${comp.name}** to ${formatLevelStars(newLvl)}!`,
+            `✅ Built on **${comp.name}** — now ${formatLevelStars(newLvl)}!`,
           ),
         );
         // Post a clean new notice without overwriting previous board/roll history
@@ -1516,6 +2070,17 @@ export class MonopolySessionManager {
     } else if (scope === "prop") {
       const action = parts[2]!;
       const pos = Number(parts[3]);
+      if (!["build", "sell", "mort", "unmort"].includes(action)) {
+        await interaction.reply({
+          content: "That deed button is from an older menu. Reopen Companies.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (!this.isManageActor(state, userId)) {
+        await interaction.reply({ content: this.staleMenuText(session), flags: MessageFlags.Ephemeral });
+        return;
+      }
       if (!this.isValidPropertyPosition(session, pos)) {
         await interaction.reply({ content: "⚠️ Invalid property selection.", flags: MessageFlags.Ephemeral });
         return;
@@ -1548,7 +2113,7 @@ export class MonopolySessionManager {
       if (action === "cash") {
         const modal = new ModalBuilder()
           .setCustomId(`mono:modal:tradecash:${session.id}`)
-          .setTitle("Trade Cash Amounts")
+          .setTitle("Trade cash amounts")
           .addComponents(
             new ActionRowBuilder<TextInputBuilder>().addComponents(
               new TextInputBuilder()
@@ -1575,16 +2140,32 @@ export class MonopolySessionManager {
           await interaction.reply({ content: "Select a trade partner first.", flags: MessageFlags.Ephemeral });
           return;
         }
+        if (state.pendingTrades.length >= MAX_PENDING_TRADES) {
+          await interaction.reply({
+            content: "There are already 3 pending offers on the table — wait for one to be accepted, declined, or withdrawn.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const partner = getPlayer(state, draft.toPlayerId);
         const proposed = proposeTrade(state, userId, draft.toPlayerId, draft.offer, draft.request, nowMs);
         if (!proposed.ok) {
           await interaction.reply({ content: `⚠️ ${proposed.error}`, flags: MessageFlags.Ephemeral });
           return;
         }
         session.tradeDrafts.delete(userId);
-        await interaction.update({ content: "✅ Trade offer sent to the table!", embeds: [], components: [] });
-        // Preserve the Roll/Landed message: disable its buttons and post a fresh notice that
-        // carries the pending trade's Accept/Decline buttons (events recorded once in dispatch).
-        await this.dispatchSessionTransition(session, "tb", "send", proposed, nowMs);
+        const proposedEv = proposed.events.find((e) => e.type === "trade_proposed");
+        const tradeId = String(proposedEv?.data?.["tradeId"] ?? "");
+        const trade =
+          state.pendingTrades.find((t) => t.id === tradeId) ??
+          state.pendingTrades[state.pendingTrades.length - 1];
+        await interaction.update({
+          content: `✅ Trade offer sent to **${partner?.name ?? "the table"}** — they can accept or decline on the offer message.`,
+          embeds: [],
+          components: [],
+        });
+        this.recordSessionEvents(session, proposed.events);
+        if (trade) await this.sendTradeOfferMessage(session, trade);
         this.cleanupIfEnded(session);
         return;
       }
@@ -1593,7 +2174,8 @@ export class MonopolySessionManager {
     if (!res) {
       if (!interaction.replied && !interaction.deferred) {
         await interaction.reply({
-          content: "That action is not available right now.",
+          content:
+            "That action isn't available right now. Reopen the game message with /mp-status or start a fresh game with /mp-create.",
           flags: MessageFlags.Ephemeral,
         });
       }
@@ -1605,7 +2187,9 @@ export class MonopolySessionManager {
     }
 
     await interaction.deferUpdate();
-    await this.dispatchSessionTransition(session, scope, parts[2] ?? "", res, nowMs);
+    await this.dispatchSessionTransition(session, scope, parts[2] ?? "", res, nowMs, {
+      priorActorName,
+    });
     this.cleanupIfEnded(session);
   }
 
@@ -1615,9 +2199,31 @@ export class MonopolySessionManager {
     const scope = parts[1]!;
     const action = parts[2]!;
     const sessionId = parts[parts.length - 1]!;
+
+    if (scope === "crules") {
+      await this.handleCustomRulesSelect(interaction);
+      return;
+    }
+    if (scope === "rules") {
+      const topic = interaction.values[0] as RuleTopicId;
+      const session = sessionId !== "0" ? this.sessions.get(parts[3] ?? "") : undefined;
+      await interaction.update({
+        embeds: [buildRulesEmbed(topic, session?.state.rules)],
+        components: [buildRulesTopicRow(topic, session?.id ?? null)],
+      });
+      return;
+    }
+    if (scope === "more") {
+      await this.handleMoreSelect(interaction, sessionId);
+      return;
+    }
+
     const session = this.sessions.get(sessionId);
     if (!session || session.stopped) {
-      await interaction.reply({ content: "This game has ended.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: "This game has ended or expired. Start a new one with `/mp-create`.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
 
@@ -1658,6 +2264,13 @@ export class MonopolySessionManager {
         }
         await interaction.deferUpdate();
         this.recordSessionEvents(session, res.events);
+        await this.expireTradeOffers(
+          session,
+          res.events,
+          getCurrentPlayer(session.state).name,
+          "bus",
+          "triple",
+        );
         await this.disableMessageButtons(session.channelId, session.messageId);
         await this.sendFreshGameMessage(session, await buildRollLandingMessage(session, res.events));
         this.cleanupIfEnded(session);
@@ -1690,6 +2303,10 @@ export class MonopolySessionManager {
 
       if (scope === "mgr") {
         const pos = Number(interaction.values[0]);
+        if (!this.isManageActor(session.state, userId)) {
+          await interaction.reply({ content: this.staleMenuText(session), flags: MessageFlags.Ephemeral });
+          return;
+        }
         if (!this.isValidPropertyPosition(session, pos)) {
           await interaction.reply({ content: "⚠️ Invalid property selection.", flags: MessageFlags.Ephemeral });
           return;
@@ -1717,7 +2334,10 @@ export class MonopolySessionManager {
       if (scope === "tb") {
         const draft = session.tradeDrafts.get(userId);
         if (!draft) {
-          await interaction.reply({ content: "Trade builder expired — reopen it.", flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content: "Trade builder expired — reopen it from **Trade** or `/mp-trade`.",
+            flags: MessageFlags.Ephemeral,
+          });
           return;
         }
         if (action === "partner") {
@@ -1739,6 +2359,108 @@ export class MonopolySessionManager {
     }
   }
 
+  private async handleMoreSelect(
+    interaction: StringSelectMenuInteraction,
+    sessionId: string,
+  ): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.stopped) {
+      await interaction.reply({
+        content: "This game has ended or expired. Start a new one with `/mp-create`.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const value = interaction.values[0] ?? "";
+    const userId = interaction.user.id;
+    const { state } = session;
+
+    if (value === "companies") {
+      await interaction.reply({
+        ...buildPropertiesDropdownView(session, userId),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (value === "rules") {
+      await interaction.reply({
+        embeds: [buildRulesEmbed("overview", state.rules)],
+        components: [buildRulesTopicRow("overview", session.id)],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (value === "manage") {
+      const denial = this.manageDenialText(session, userId);
+      if (denial) {
+        await interaction.reply({ content: denial, flags: MessageFlags.Ephemeral });
+        return;
+      }
+      await interaction.reply({
+        ...buildManagePortfolioView(session, userId, {
+          debtMode: state.phase.kind === "debt" && state.phase.debtorId === userId,
+        }),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (value === "trade") {
+      const player = state.players.find((p) => p.id === userId && !p.bankrupt);
+      if (!player) {
+        await interaction.reply({
+          content: "You must be an active player in this game to trade.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const draft: TradeDraft = {
+        fromPlayerId: userId,
+        toPlayerId: null,
+        offer: { cash: 0, properties: [] },
+        request: { cash: 0, properties: [] },
+      };
+      session.tradeDrafts.set(userId, draft);
+      await interaction.reply({
+        ...buildTradeBuilderView(session, draft),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (value === "surrender") {
+      await this.replySurrenderConfirm(interaction, session, userId);
+      return;
+    }
+    if (value === "pause") {
+      const ran = await this.withSessionLock(session, async () => {
+        const res = requestPause(state, userId, Date.now());
+        if (!res.ok) {
+          await interaction.reply({
+            content: `⚠️ ${res.error ?? "Could not request a pause."}`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const priorActorName = getCurrentPlayer(state).name;
+        await interaction.deferUpdate();
+        await this.dispatchSessionTransition(session, "game", "pause", res, Date.now(), {
+          priorActorName,
+        });
+        this.cleanupIfEnded(session);
+      });
+      if (!ran && !interaction.replied && !interaction.deferred) {
+        await interaction.reply({
+          content: "⏳ Updating the board — please try Pause again in a second.",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+      return;
+    }
+    await interaction.reply({
+      content: "That More action isn't available. Pick another option or reopen the game message.",
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
   private async handleModal(interaction: ModalSubmitInteraction): Promise<void> {
     const parts = interaction.customId.split(":");
     if (parts[0] !== "mono" || parts[1] !== "modal") return;
@@ -1749,12 +2471,15 @@ export class MonopolySessionManager {
       await this.enqueueLobby(id, async () => {
         const lobby = this.lobbies.get(id);
         if (!lobby) {
-          await interaction.reply({ content: "Lobby no longer active.", flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content: "This lobby has ended or expired. Start a new one with `/mp-create`.",
+            flags: MessageFlags.Ephemeral,
+          });
           return;
         }
         if (interaction.user.id !== lobby.hostId) {
           await interaction.reply({
-            content: "Only the host can configure custom rules.",
+            content: `Only the host (${this.lobbyHostName(lobby)}) can configure rules.`,
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -1766,23 +2491,60 @@ export class MonopolySessionManager {
           });
           return;
         }
-        const startingCash = Number(interaction.fields.getTextInputValue("startingCash"));
-        const turnTimerSeconds = Number(interaction.fields.getTextInputValue("turnTimerSeconds"));
-        const [salaryStr, taxStr] = interaction.fields.getTextInputValue("salaryAndTax").split(",");
-        const [speedStr, evenStr, oneStr] = interaction.fields.getTextInputValue("toggles").toLowerCase().split(",");
-        const [sellStr, mortStr] = interaction.fields.getTextInputValue("sellBackAndMortgage").split(",");
-
-        const sellNum = Number(sellStr);
+        const startingCash = Number(interaction.fields.getTextInputValue("startingCash").trim());
+        const turnTimerSeconds = Number(interaction.fields.getTextInputValue("turnTimerSeconds").trim());
+        const salaryTaxParts = interaction.fields.getTextInputValue("salaryAndTax").split(",");
+        const toggles = interaction.fields.getTextInputValue("toggles").trim().toLowerCase().split(",");
+        const sellMortParts = interaction.fields.getTextInputValue("sellBackAndMortgage").split(",");
+        const salaryStop = Number(salaryTaxParts[0]?.trim());
+        const taxStart = Number(salaryTaxParts[1]?.trim());
+        const sellPct = Number(sellMortParts[0]?.trim());
+        const mortgageRounds = Number(sellMortParts[1]?.trim());
+        const toggleValues = toggles.map((t) => t.trim());
+        const problems: string[] = [];
+        if (!Number.isInteger(startingCash) || startingCash < 5000 || startingCash > 50000 || startingCash % 2500 !== 0) {
+          problems.push("starting cash must be $5,000–$50,000 in $2,500 steps");
+        }
+        if (!Number.isInteger(turnTimerSeconds) || turnTimerSeconds < 30 || turnTimerSeconds > 120 || turnTimerSeconds % 15 !== 0) {
+          problems.push("turn timer must be 30–120 seconds in 15-second steps");
+        }
+        if (!Number.isInteger(salaryStop) || salaryStop < 10 || salaryStop > 120) {
+          problems.push("salary stop must be 10–120 minutes");
+        }
+        if (!Number.isInteger(taxStart) || taxStart < 10 || taxStart > 150) {
+          problems.push("rent tax start must be 10–150 minutes");
+        } else if (Number.isInteger(salaryStop) && taxStart < salaryStop) {
+          problems.push("rent tax start cannot be before salary stop");
+        }
+        if (sellPct !== 50 && sellPct !== 75 && sellPct !== 100) {
+          problems.push("sell-back must be 50, 75, or 100");
+        }
+        if (!Number.isInteger(mortgageRounds) || mortgageRounds < 3 || mortgageRounds > 15) {
+          problems.push("mortgage rounds must be an integer from 3 to 15");
+        }
+        if (
+          toggleValues.length !== 3 ||
+          toggleValues.some((v) => v !== "y" && v !== "n")
+        ) {
+          problems.push("toggles must be three y/n values (speedDie, evenBuild, onePerTurn)");
+        }
+        if (problems.length > 0) {
+          await interaction.reply({
+            content: `⚠️ Custom rules were not changed: ${problems.join("; ")}.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
         lobby.customRules = {
-          startingCash: Number.isFinite(startingCash) ? startingCash : 15000,
-          turnTimerSeconds: Number.isFinite(turnTimerSeconds) ? turnTimerSeconds : 75,
-          salaryStopMinutes: Number.isFinite(Number(salaryStr)) ? Number(salaryStr) : 46,
-          rentTaxStartMinutes: Number.isFinite(Number(taxStr)) ? Number(taxStr) : 61,
-          speedDieEnabled: speedStr?.trim() === "y",
-          buildEvenly: evenStr?.trim() === "y",
-          oneBuildPerGroupPerTurn: oneStr?.trim() === "y",
-          buildingSellBackRatio: sellNum === 50 ? 0.5 : sellNum === 75 ? 0.75 : 1,
-          mortgageDurationRounds: Number.isFinite(Number(mortStr)) ? Number(mortStr) : 7,
+          startingCash,
+          turnTimerSeconds,
+          salaryStopMinutes: salaryStop,
+          rentTaxStartMinutes: taxStart,
+          speedDieEnabled: toggleValues[0] === "y",
+          buildEvenly: toggleValues[1] === "y",
+          oneBuildPerGroupPerTurn: toggleValues[2] === "y",
+          buildingSellBackRatio: sellPct === 50 ? 0.5 : sellPct === 75 ? 0.75 : 1,
+          mortgageDurationRounds: mortgageRounds,
         };
         await interaction.reply({ content: "✅ Custom rules updated!", flags: MessageFlags.Ephemeral });
         await this.updateLobbyMessage(lobby);
@@ -1792,7 +2554,10 @@ export class MonopolySessionManager {
 
     const session = this.sessions.get(id);
     if (!session || session.stopped) {
-      await interaction.reply({ content: "Game no longer active.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: "This game has ended or expired. Start a new one with `/mp-create`.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
 
@@ -1817,14 +2582,35 @@ export class MonopolySessionManager {
       if (action === "tradecash") {
         const draft = session.tradeDrafts.get(interaction.user.id);
         if (!draft) {
-          await interaction.reply({ content: "Trade draft expired.", flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content: "Trade builder expired — reopen it from **Trade** or `/mp-trade`.",
+            flags: MessageFlags.Ephemeral,
+          });
           return;
         }
-        const offerCash = Math.max(0, Math.floor(Number(interaction.fields.getTextInputValue("offerCash").replace(/[$,\s]/g, "")) || 0));
-        const reqCash = Math.max(0, Math.floor(Number(interaction.fields.getTextInputValue("reqCash").replace(/[$,\s]/g, "")) || 0));
+        const parseCash = (raw: string): number | null => {
+          const cleaned = raw.replace(/[$,\s]/g, "");
+          if (!/^\d+$/.test(cleaned)) return null;
+          const n = Number(cleaned);
+          return Number.isSafeInteger(n) && n >= 0 ? n : null;
+        };
+        const offerCash = parseCash(interaction.fields.getTextInputValue("offerCash"));
+        const reqCash = parseCash(interaction.fields.getTextInputValue("reqCash"));
+        if (offerCash === null || reqCash === null) {
+          await interaction.reply({
+            content: "Cash amounts must be whole dollar amounts (0 or more). Nothing changed.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
         draft.offer.cash = offerCash;
         draft.request.cash = reqCash;
-        await interaction.reply({ ...buildTradeBuilderView(session, draft), flags: MessageFlags.Ephemeral });
+        const view = buildTradeBuilderView(session, draft);
+        if (interaction.isFromMessage()) {
+          await interaction.update(view);
+        } else {
+          await interaction.reply({ ...view, flags: MessageFlags.Ephemeral });
+        }
       }
     });
     if (!ran && !interaction.replied && !interaction.deferred) {
@@ -1853,10 +2639,18 @@ export class MonopolySessionManager {
           const prevPhase = session.state.phase.kind;
           const prevAucPos = session.state.phase.kind === "auction" ? session.state.phase.position : null;
           const prevCasinoPlayer = session.state.phase.kind === "casino" ? session.state.phase.playerId : null;
+          const actorBeforeTimeout = getCurrentPlayer(session.state).name;
           const timeoutRes = handleTimeout(session.state, nowMs);
           if (timeoutRes.events.length > 0) {
             changed = true;
-            await this.dispatchBotOrTimerTransition(session, prevPhase, prevAucPos, timeoutRes, nowMs);
+            await this.dispatchBotOrTimerTransition(
+              session,
+              prevPhase,
+              prevAucPos,
+              timeoutRes,
+              nowMs,
+              actorBeforeTimeout,
+            );
           }
           // The timeout auto-skip leaves stale casino picks behind unless we clear them.
           if (prevCasinoPlayer && session.state.phase.kind !== "casino") {
@@ -1867,11 +2661,19 @@ export class MonopolySessionManager {
           if (!changed && nowMs - session.lastBotStepAtMs >= BOT_STEP_INTERVAL_MS) {
             const bPrevPhase = session.state.phase.kind;
             const bPrevAucPos = session.state.phase.kind === "auction" ? session.state.phase.position : null;
+            const actorBeforeBot = getCurrentPlayer(session.state).name;
             const botRes = runBotStep(session.state, nowMs);
             if (botRes) {
               session.lastBotStepAtMs = nowMs;
               changed = true;
-              await this.dispatchBotOrTimerTransition(session, bPrevPhase, bPrevAucPos, botRes, nowMs);
+              await this.dispatchBotOrTimerTransition(
+                session,
+                bPrevPhase,
+                bPrevAucPos,
+                botRes,
+                nowMs,
+                actorBeforeBot,
+              );
             }
           }
 
@@ -2068,8 +2870,8 @@ export class MonopolySessionManager {
     }
 
     const content = isAuction
-      ? formatAuctionTimerContent(session, nowMs, true)
-      : formatTurnTimerContent(session, nowMs, true);
+      ? formatAuctionTimerContent(session, nowMs, false)
+      : formatTurnTimerContent(session, nowMs, false);
     if (!content) return;
 
     const channel = await this.fetchChannel(session.channelId);
@@ -2084,7 +2886,10 @@ export class MonopolySessionManager {
     });
   }
 
-  /** Strips interactive buttons from a previous message (keeps history intact & clean). */
+  /**
+   * Retires a previous message's transient prompt/buttons while keeping embeds and
+   * attachments intact as the permanent game history.
+   */
   private async disableMessageButtons(channelId: string, messageId: string | null): Promise<void> {
     if (!messageId) return;
     const channel = await this.fetchChannel(channelId);
@@ -2094,8 +2899,115 @@ export class MonopolySessionManager {
       return null;
     });
     if (!msg) return;
-    await msg.edit({ components: [] }).catch((err: unknown) => {
+    await msg.edit({
+      content: "",
+      components: [],
+      allowedMentions: { parse: [] },
+    }).catch((err: unknown) => {
       this.logDiscordFailure("disable message buttons (edit)", null, channelId, messageId, err);
+    });
+  }
+
+  private async editChannelMessage(
+    channelId: string,
+    messageId: string,
+    payload: RenderedMessage,
+  ): Promise<void> {
+    const channel = await this.fetchChannel(channelId);
+    if (!channel) return;
+    const msg = await channel.messages.fetch(messageId).catch((err: unknown) => {
+      this.logDiscordFailure("edit channel message (fetch)", null, channelId, messageId, err);
+      return null;
+    });
+    if (!msg) return;
+    await (msg.edit as (v: unknown) => Promise<unknown>)(payload).catch((err: unknown) => {
+      this.logDiscordFailure("edit channel message (edit)", null, channelId, messageId, err);
+    });
+  }
+
+  /** Expires tracked public trade offers that are no longer pending and strips their buttons. */
+  private async expireTradeOffers(
+    session: ActiveGameSession,
+    events: ActionResult["events"],
+    priorActorName: string | undefined,
+    scope: string,
+    action: string,
+  ): Promise<void> {
+    const tracked = session.tradeMessageIds;
+    const snapshots = session.tradeOfferSnapshots;
+    if (!tracked || tracked.size === 0) return;
+    const pendingIds = new Set(session.state.pendingTrades.map((t) => t.id));
+    let reason: string;
+    if (scope === "game" && action === "end") {
+      reason = `Offer expired when **${priorActorName ?? "the proposer"}** ended their turn.`;
+    } else if ((scope === "game" && action === "roll") || scope === "bus") {
+      reason = `Offer expired when **${priorActorName ?? "the proposer"}** rolled.`;
+    } else {
+      reason = "Offer expired — the trade window closed.";
+    }
+    for (const [tradeId, messageId] of [...tracked.entries()]) {
+      if (pendingIds.has(tradeId)) continue;
+      const snapshot = snapshots?.get(tradeId);
+      tracked.delete(tradeId);
+      snapshots?.delete(tradeId);
+      if (!snapshot) continue;
+      const settled = buildTradeOfferSettledView(session, snapshot, "expired", {
+        expiryReason: reason,
+      });
+      await this.editChannelMessage(session.channelId, messageId, settled);
+    }
+  }
+
+  /**
+   * Settles an offer message whose trade action failed and is no longer pending
+   * (e.g. acceptTrade revalidation cancelled the trade). Keeps message and maps in sync.
+   */
+  private async settleInvalidTradeOffer(
+    session: ActiveGameSession,
+    tradeId: string,
+    snapshot: TradeOfferSnapshot,
+    reason: string,
+  ): Promise<void> {
+    const messageId = session.tradeMessageIds?.get(tradeId);
+    session.tradeMessageIds?.delete(tradeId);
+    session.tradeOfferSnapshots?.delete(tradeId);
+    if (!messageId) return;
+    const cleanReason = reason.replace(/\.+$/, "");
+    const settled = buildTradeOfferSettledView(session, snapshot, "expired", {
+      expiryReason: `Offer no longer valid — ${cleanReason}. Nothing changed hands.`,
+    });
+    await this.editChannelMessage(session.channelId, messageId, settled);
+  }
+
+  /** Sends a dedicated public trade-offer message and records its message ID + terms snapshot. */
+  private async sendTradeOfferMessage(
+    session: ActiveGameSession,
+    trade: TradeOffer,
+  ): Promise<void> {
+    if (session.stopped) return;
+    const channel = await this.fetchChannel(session.channelId);
+    if (!channel) {
+      console.error(
+        `Send trade offer failed channel=${session.channelId} session=${session.id}: channel unavailable.`,
+      );
+      return;
+    }
+    const msg = await (channel.send as (v: RenderedMessage) => Promise<{ id: string }>)(
+      buildTradeOfferMessage(session, trade),
+    ).catch((err: unknown) => {
+      this.logDiscordFailure("send trade offer message", session, session.channelId, null, err);
+      return null;
+    });
+    if (!msg) return;
+    if (!session.tradeMessageIds) session.tradeMessageIds = new Map();
+    if (!session.tradeOfferSnapshots) session.tradeOfferSnapshots = new Map();
+    session.tradeMessageIds.set(trade.id, msg.id);
+    session.tradeOfferSnapshots.set(trade.id, {
+      id: trade.id,
+      fromPlayerId: trade.fromPlayerId,
+      toPlayerId: trade.toPlayerId,
+      offer: { cash: trade.offer.cash, properties: trade.offer.properties.slice() },
+      request: { cash: trade.request.cash, properties: trade.request.properties.slice() },
     });
   }
 
@@ -2132,6 +3044,8 @@ export class MonopolySessionManager {
     if (previousAuctionId) {
       await this.disableMessageButtons(session.channelId, previousAuctionId);
     }
+    // Each new auction session renders its deed once and reuses the bytes for bid updates.
+    session.auctionImage = null;
     const channel = await this.fetchChannel(session.channelId);
     if (!channel) {
       console.error(
@@ -2140,7 +3054,7 @@ export class MonopolySessionManager {
       return;
     }
     const msg = await (channel.send as (v: RenderedMessage) => Promise<{ id: string }>)(
-      buildAuctionMessage(session),
+      buildAuctionMessage(session, { ping: true }),
     ).catch((err: unknown) => {
       this.logDiscordFailure("send auction message", session, session.channelId, null, err);
       return null;
@@ -2163,7 +3077,15 @@ export class MonopolySessionManager {
     const auctionMessageId = session.auctionMessageId;
     try {
       const msg = await channel.messages.fetch(auctionMessageId);
-      await msg.edit(buildAuctionMessage(session)).catch((err: unknown) => {
+      // No `files` on edit: the existing attachment stays and no PNG is re-uploaded.
+      const view = buildAuctionMessage(session, { ping: false });
+      const editPayload = {
+        content: view.content ?? "",
+        embeds: view.embeds,
+        components: view.components,
+        ...(view.allowedMentions ? { allowedMentions: view.allowedMentions } : {}),
+      };
+      await msg.edit(editPayload).catch((err: unknown) => {
         this.logDiscordFailure("edit auction message", session, session.channelId, auctionMessageId, err);
       });
     } catch (err) {
@@ -2210,6 +3132,7 @@ export class MonopolySessionManager {
       );
     }
     session.auctionMessageId = null;
+    session.auctionImage = null;
   }
 
   /** Posts a lightweight permanent notice message without overwriting or deleting history. */
@@ -2217,6 +3140,13 @@ export class MonopolySessionManager {
     if (session.stopped) return;
     if (events.length === 0) return;
     this.recordSessionEvents(session, events);
+    await this.expireTradeOffers(
+      session,
+      events,
+      getCurrentPlayer(session.state).name,
+      "other",
+      "other",
+    );
     const channel = await this.fetchChannel(session.channelId);
     if (!channel) {
       console.error(
@@ -2229,6 +3159,44 @@ export class MonopolySessionManager {
     ).catch((err: unknown) => {
       this.logDiscordFailure("send action notice", session, session.channelId, null, err);
     });
+  }
+
+  /**
+   * Routes a transition whose new phase is an auction. A queued/back-to-back auction keeps
+   * phase.kind === "auction" while switching position: close the previous auction message
+   * (posting its won/unsold result) and send a fresh message with the new auction's deed.
+   */
+  private async routeToAuctionPhase(
+    session: ActiveGameSession,
+    res: ActionResult,
+    options: { prevAuctionPosition?: number | null; fromAuctionScope?: boolean } = {},
+  ): Promise<void> {
+    const phase = session.state.phase;
+    if (phase.kind !== "auction") return;
+    const resultEvent = res.events.find(
+      (e) => e.type === "auction_won" || e.type === "auction_unsold",
+    );
+    const resultPosRaw = resultEvent?.data?.["position"];
+    const resultPos = typeof resultPosRaw === "number" ? resultPosRaw : undefined;
+    const oldPosition = options.prevAuctionPosition ?? resultPos;
+    const auctionChanged =
+      Boolean(resultEvent) ||
+      (oldPosition !== undefined && oldPosition !== phase.position);
+    const hasAuctionMessage = Boolean(session.auctionMessageId);
+
+    if (auctionChanged && hasAuctionMessage) {
+      await this.closeAuctionMessage(session, oldPosition ?? resultPos ?? 0, res);
+      await this.sendFreshAuctionMessage(session);
+      return;
+    }
+    if (hasAuctionMessage) {
+      await this.updateAuctionMessage(session);
+      return;
+    }
+    if (!options.fromAuctionScope) {
+      await this.disableMessageButtons(session.channelId, session.messageId);
+    }
+    await this.sendFreshAuctionMessage(session);
   }
 
   /**
@@ -2245,15 +3213,17 @@ export class MonopolySessionManager {
     action: string,
     res: ActionResult,
     nowMs: number,
+    context: { priorActorName?: string } = {},
   ): Promise<void> {
     if (session.stopped) return;
     this.recordSessionEvents(session, res.events);
     const newPhase = session.state.phase.kind;
     this.syncCasinoPicks(session);
+    await this.expireTradeOffers(session, res.events, context.priorActorName, scope, action);
 
     if (scope === "auc") {
       if (newPhase === "auction") {
-        await this.updateAuctionMessage(session);
+        await this.routeToAuctionPhase(session, res, { fromAuctionScope: true });
       } else {
         const closedPos =
           (res.events.find((e) => e.type === "auction_won" || e.type === "auction_unsold")?.data?.["position"] as
@@ -2266,8 +3236,13 @@ export class MonopolySessionManager {
     }
 
     if (newPhase === "auction") {
+      await this.routeToAuctionPhase(session, res);
+      return;
+    }
+
+    if (newPhase === "game_over") {
       await this.disableMessageButtons(session.channelId, session.messageId);
-      await this.sendFreshAuctionMessage(session);
+      await this.sendFreshGameMessage(session, await buildGameView(session, nowMs));
       return;
     }
 
@@ -2277,7 +3252,7 @@ export class MonopolySessionManager {
       return;
     }
 
-    if ((scope === "game" && action === "end") || newPhase === "game_over") {
+    if (scope === "game" && action === "end") {
       await this.disableMessageButtons(session.channelId, session.messageId);
       await this.sendFreshGameMessage(session, await buildGameView(session, nowMs));
       return;
@@ -2295,15 +3270,20 @@ export class MonopolySessionManager {
     prevAucPos: number | null,
     res: ActionResult,
     nowMs: number,
+    priorActorName?: string,
   ): Promise<void> {
     if (session.stopped) return;
     this.recordSessionEvents(session, res.events);
     const newPhase = session.state.phase.kind;
     this.syncCasinoPicks(session);
+    await this.expireTradeOffers(session, res.events, priorActorName, "tick", "timeout");
 
     if (prevPhase === "auction") {
       if (newPhase === "auction") {
-        await this.updateAuctionMessage(session);
+        await this.routeToAuctionPhase(session, res, {
+          prevAuctionPosition: prevAucPos,
+          fromAuctionScope: true,
+        });
       } else {
         await this.closeAuctionMessage(session, prevAucPos ?? 0, res);
         await this.sendFreshGameMessage(session, await buildGameView(session, nowMs));
@@ -2312,13 +3292,18 @@ export class MonopolySessionManager {
     }
 
     if (newPhase === "auction") {
+      await this.routeToAuctionPhase(session, res);
+      return;
+    }
+
+    if (newPhase === "game_over") {
       await this.disableMessageButtons(session.channelId, session.messageId);
-      await this.sendFreshAuctionMessage(session);
+      await this.sendFreshGameMessage(session, await buildGameView(session, nowMs));
       return;
     }
 
     const rolled = res.events.some((e) => e.type === "dice_rolled" || e.type === "player_moved");
-    const turnChanged = res.events.some((e) => e.type === "turn_started") || newPhase === "game_over";
+    const turnChanged = res.events.some((e) => e.type === "turn_started");
 
     if (rolled) {
       await this.disableMessageButtons(session.channelId, session.messageId);

@@ -6,15 +6,16 @@ import {
 
 export const RULE_TOPICS = [
   { name: "Overview", value: "overview" },
-  { name: "Auctions ($2/$10/$50/$100, 90% off start)", value: "auctions" },
+  { name: "Auctions & opening bid", value: "auctions" },
   { name: "Building & Corporations", value: "building" },
-  { name: "Mortgages (7-round expiry)", value: "mortgages" },
-  { name: "Trading & Balance Rule", value: "trading" },
-  { name: "Casino Mini-Game & Jackpot", value: "casino" },
+  { name: "Mortgages & expiry", value: "mortgages" },
+  { name: "Trading & balance rule", value: "trading" },
+  { name: "Casino mini-game & jackpot", value: "casino" },
   { name: "Jail", value: "jail" },
-  { name: "Dynamic Economy (Salary & Tax)", value: "economy" },
-  { name: "Game Modes (Classic/Speed/Showdown/2v2/Custom)", value: "modes" },
-  { name: "Speed Die (BUS / M1 / Triples)", value: "speed-die" },
+  { name: "Salary & rent tax", value: "economy" },
+  { name: "Game modes", value: "modes" },
+  { name: "Speed Die (BUS / M1 / triples)", value: "speed-die" },
+  { name: "Timeouts & auto-play", value: "timeouts" },
 ] as const;
 
 export type RuleTopicId = (typeof RULE_TOPICS)[number]["value"];
@@ -52,7 +53,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
 
   const statusCmd = new SlashCommandBuilder()
     .setName("mp-status")
-    .setDescription("View the live game board privately with quick trade, properties & mortgage menus");
+    .setDescription("View the live game board privately with trade, companies & manage menus");
 
   const tradeCmd = new SlashCommandBuilder()
     .setName("mp-trade")
@@ -60,7 +61,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
 
   const propertiesCmd = new SlashCommandBuilder()
     .setName("mp-properties")
-    .setDescription("View your own properties, peek at a player's, or list all 28 companies")
+    .setDescription("View your own companies, peek at a player's, or list all 28 companies")
     .addUserOption((opt) =>
       opt
         .setName("player")
@@ -74,7 +75,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
 
   const mortgageCmd = new SlashCommandBuilder()
     .setName("mp-mortgage")
-    .setDescription("Mortgage or unmortgage your properties privately");
+    .setDescription("Mortgage or unmortgage your companies privately");
 
   const themeCmd = new SlashCommandBuilder()
     .setName("mp-theme")
@@ -124,7 +125,7 @@ export function buildSlashCommands(): SlashCommandBuilder[] {
 
   const stopCmd = new SlashCommandBuilder()
     .setName("mp-stop")
-    .setDescription("Stop the active lobby or game in this channel/thread (host or moderator)");
+    .setDescription("Stop the active lobby or game in this channel/thread (host or Manage Server)");
 
   const helpCmd = new SlashCommandBuilder()
     .setName("mp-help")

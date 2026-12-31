@@ -48,7 +48,12 @@ vi.mock("../src/render/index.js", async (importOriginal) => {
 });
 
 import { MonopolySessionManager } from "../src/discord/sessionManager.js";
-import { buildActionRows, buildGameView, buildStatusView } from "../src/discord/views.js";
+import {
+  buildActionRows,
+  buildAuctionMessage,
+  buildGameView,
+  buildStatusView,
+} from "../src/discord/views.js";
 import {
   createGame,
   createSeededRng,
@@ -167,6 +172,8 @@ function makeSession(
     themeId: "modern",
     casinoPicks: new Map(),
     tradeDrafts: new Map(),
+    tradeMessageIds: new Map(),
+    tradeOfferSnapshots: new Map(),
     lastBotStepAtMs: 0,
     lastTimerEditAtMs: 0,
     busy: false,
@@ -256,7 +263,7 @@ function fakeButton(
 }
 
 function fakeModal(customId: string, userId: string, fields: Record<string, string>) {
-  const state: AnyRecord = { replies: [], edits: [], followUps: [] };
+  const state: AnyRecord = { replies: [], edits: [], followUps: [], updates: [] };
   const interaction: AnyRecord = {
     isAutocomplete: () => false,
     isChatInputCommand: () => false,
@@ -270,6 +277,12 @@ function fakeModal(customId: string, userId: string, fields: Record<string, stri
     user: { id: userId },
     channelId: "chan-1",
     fields: { getTextInputValue: (key: string) => fields[key] ?? "" },
+    isFromMessage: () => true,
+    update: async (payload: any) => {
+      state.updates.push(payload);
+      interaction.replied = true;
+      return payload;
+    },
     reply: async (payload: any) => {
       state.replies.push(payload);
       interaction.replied = true;
@@ -281,6 +294,61 @@ function fakeModal(customId: string, userId: string, fields: Record<string, stri
     editReply: async (payload: any) => {
       state.edits.push(payload);
       interaction.replied = true;
+      return payload;
+    },
+    followUp: async (payload: any) => {
+      state.followUps.push(payload);
+      return payload;
+    },
+  };
+  return { interaction, state };
+}
+
+function fakeSelect(
+  customId: string,
+  userId: string,
+  values: string[],
+  extra: { messageId?: string } = {},
+) {
+  const state: AnyRecord = {
+    replies: [],
+    updates: [],
+    edits: [],
+    followUps: [],
+    deferUpdates: 0,
+  };
+  const interaction: AnyRecord = {
+    isAutocomplete: () => false,
+    isChatInputCommand: () => false,
+    isButton: () => false,
+    isStringSelectMenu: () => true,
+    isModalSubmit: () => false,
+    isRepliable: () => true,
+    replied: false,
+    deferred: false,
+    customId,
+    values,
+    user: { id: userId, globalName: userId, username: userId },
+    channelId: "chan-1",
+    guildId: "guild-1",
+    message: { id: extra.messageId ?? "msg-board" },
+    memberPermissions: null,
+    reply: async (payload: any) => {
+      state.replies.push(payload);
+      interaction.replied = true;
+      return payload;
+    },
+    update: async (payload: any) => {
+      state.updates.push(payload);
+      interaction.replied = true;
+      return payload;
+    },
+    deferUpdate: async () => {
+      state.deferUpdates++;
+      interaction.deferred = true;
+    },
+    editReply: async (payload: any) => {
+      state.edits.push(payload);
       return payload;
     },
     followUp: async (payload: any) => {
@@ -495,10 +563,8 @@ describe("tick error isolation", () => {
     // No editReply: the deferredUpdate target is the Roll/Landed/board message and must not be clobbered.
     expect(state.edits).toHaveLength(0);
     expect(state.followUps).toHaveLength(1);
-    expect(state.followUps[0]).toEqual({
-      content: "Something went wrong while handling that action.",
-      flags: MessageFlags.Ephemeral,
-    });
+    expect(state.followUps[0].content).toContain("That action couldn't be completed");
+    expect(state.followUps[0].flags).toBe(MessageFlags.Ephemeral);
     expect(errorSpy).toHaveBeenCalled();
   });
 
@@ -517,9 +583,7 @@ describe("tick error isolation", () => {
     expect(state.deferred).toBe(true);
     expect(state.followUps).toHaveLength(0);
     expect(state.edits).toHaveLength(1);
-    expect(state.edits[0]).toEqual({
-      content: "Something went wrong while handling that action.",
-    });
+    expect(state.edits[0].content).toContain("That action couldn't be completed");
     expect(errorSpy).toHaveBeenCalled();
   });
 });
@@ -551,7 +615,7 @@ describe("lobby concurrency", () => {
     await parked;
     // While the first click is parked (after reserving the lobby), the second click arrives.
     await manager.handleInteraction(click2.interaction as never);
-    expect(click2.state.replies[0].content).toContain("no longer active");
+    expect(click2.state.replies[0].content).toContain("ended or expired");
     releaseFirst();
     await first;
 
@@ -753,7 +817,7 @@ describe("lobby concurrency", () => {
 });
 
 describe("message-history invariant", () => {
-  it("tb:send disables the Roll message buttons and posts a fresh trade notice instead of overwriting", async () => {
+  it("tb:send posts a dedicated public trade offer message and leaves the turn message active", async () => {
     const session = makeSession({ id: "gTrade" });
     session.state.phase = { kind: "buy_decision", playerId: "u1", position: 1, price: 600 };
     session.messageId = "msg-roll";
@@ -772,14 +836,21 @@ describe("message-history invariant", () => {
     const { interaction, state } = fakeButton(`mono:tb:send:${session.id}`, "u1");
     await manager.handleInteraction(interaction as never);
 
-    // Roll/Landed message only has its buttons stripped (no board overwrite).
-    expect(messages["msg-roll"]!.edits).toEqual([{ components: [] }]);
+    // The turn message stays live (its buttons are not stripped by proposing a trade).
+    expect(messages["msg-roll"]!.edits).toEqual([]);
     expect(sends).toHaveLength(1);
-    expect(sends[0].content.startsWith("notice:true:")).toBe(true);
-    expect(sends[0].components.length).toBeGreaterThan(0);
-    expect(session.messageId).toBe("sent-1");
+    expect(sends[0].content).toContain("offered you a trade");
+    expect(sends[0].content).toContain("<@u2>");
+    expect(sends[0].allowedMentions).toEqual({ users: ["u2"] });
+    const offerLabels = sends[0].components.flatMap((row: any) =>
+      row.toJSON().components.map((c: any) => c.label),
+    );
+    expect(offerLabels).toEqual(["Accept trade", "Decline", "Withdraw offer"]);
+    expect(session.messageId).toBe("msg-roll");
     expect(state.updates[0].content).toContain("Trade offer sent");
     expect(session.tradeDrafts.has("u1")).toBe(false);
+    expect(session.state.pendingTrades).toHaveLength(1);
+    expect(session.tradeMessageIds!.get(session.state.pendingTrades[0]!.id)).toBe("sent-1");
   });
 
   it("casino pick edits only components (keeps dice/spotlight history intact)", async () => {
@@ -883,7 +954,8 @@ describe("lobby permissions & input validation", () => {
     await manager.handleInteraction(host.interaction as never);
     expect(lobby.players).toHaveLength(3);
     expect(lobby.players[2]!.isBot).toBe(true);
-    expect(host.state.updates[0].content).toContain("Added **EASY Bot 1**");
+    expect(host.state.updates[0].content).toContain("Bot 1");
+    expect(host.state.updates[0].content).toContain("easy bot");
   });
 
   it("requires host and Custom-mode lobby for custom rules modal submissions", async () => {
@@ -962,7 +1034,7 @@ describe("thread fallback channel mapping", () => {
     await manager.handleInteraction(second.interaction as never);
 
     expect(second.state.deferred).toBe(true);
-    expect(second.state.edits[0].content).toContain("Could not create a thread");
+    expect(second.state.edits[0].content).toContain("couldn't create a thread");
     expect(second.state.edits[0].content).toContain("already active");
     expect(lobbies.size).toBe(1);
     expect(channelToId.get("chan-1")).toBe(firstLobbyId);
@@ -992,7 +1064,7 @@ describe("thread fallback channel mapping", () => {
     await manager.handleInteraction(cmd.interaction as never);
 
     expect(cmd.state.deferred).toBe(true);
-    expect(cmd.state.edits[0].content).toContain("Could not create a thread");
+    expect(cmd.state.edits[0].content).toContain("couldn't create a thread");
     expect((manager as any).lobbies.size).toBe(1);
     expect((manager as any).sessions.size).toBe(0);
     expect((manager as any).channelToId.get("chan-1")).toBe("l-dev");
@@ -1073,8 +1145,12 @@ describe("casino picks & stop lifecycle", () => {
     expect(session.stopped).toBe(true);
     expect((manager as any).sessions.has(session.id)).toBe(false);
     expect((manager as any).channelToId.has("chan-1")).toBe(false);
-    expect(messages["msg-board"]!.edits).toEqual([{ components: [] }]);
-    expect(messages["msg-auction"]!.edits).toEqual([{ components: [] }]);
+    expect(messages["msg-board"]!.edits).toEqual([
+      { content: "", components: [], allowedMentions: { parse: [] } },
+    ]);
+    expect(messages["msg-auction"]!.edits).toEqual([
+      { content: "", components: [], allowedMentions: { parse: [] } },
+    ]);
     expect(session.auctionMessageId).toBeNull();
     expect(stop.state.replies[0].content).toContain("Stopped the active");
 
@@ -1199,5 +1275,807 @@ describe("send/edit failure logging", () => {
 
     await (manager as any).disableMessageButtons("chan-1", "gone-msg");
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("UX refresh: rules panel, trade offers, surrender, manage and prompts", () => {
+  it("opens the host-only Custom rules panel, applies validated changes, and ignores invalid values", async () => {
+    const { channel, messages } = makeChannel();
+    messages["lobby-msg"] = makeMsg("lobby-msg");
+    const { manager } = makeManager({ "chan-1": channel });
+    const customLobby = makeLobby({
+      id: "custom-1",
+      mode: "custom",
+      messageId: "lobby-msg",
+      hostId: "u1",
+    });
+    (manager as any).lobbies.set(customLobby.id, customLobby);
+
+    const open = fakeButton("mono:lobby:custom:custom-1", "u1");
+    await manager.handleInteraction(open.interaction as never);
+    expect(open.state.replies).toHaveLength(1);
+    expect(open.state.replies[0].flags).toBe(MessageFlags.Ephemeral);
+    expect(open.state.replies[0].embeds[0].data.title).toBe("Custom rules · Money & time");
+    expect(open.state.replies[0].components).toHaveLength(5);
+    expect(open.state.modal).toBeNull();
+
+    const outsider = fakeButton("mono:lobby:custom:custom-1", "u2");
+    await manager.handleInteraction(outsider.interaction as never);
+    expect(outsider.state.replies[0].content).toContain("Only the host (Alice)");
+    expect(outsider.state.updates).toHaveLength(0);
+
+    const classicLobby = makeLobby({ id: "classic-2", mode: "classic", messageId: "lobby-msg" });
+    (manager as any).lobbies.set(classicLobby.id, classicLobby);
+    const wrongMode = fakeButton("mono:lobby:custom:classic-2", "u1");
+    await manager.handleInteraction(wrongMode.interaction as never);
+    expect(wrongMode.state.replies[0].content).toContain("Custom mode lobby");
+
+    // Valid select: applies immediately, updates ephemeral panel and repaints the lobby.
+    const cash = fakeSelect("mono:crules:cash:custom-1", "u1", ["20000"]);
+    await manager.handleInteraction(cash.interaction as never);
+    expect(customLobby.customRules.startingCash).toBe(20000);
+    expect(messages["lobby-msg"]!.edits).toHaveLength(1);
+    const cashPanel = cash.state.updates[0];
+    expect(cashPanel.embeds[0].data.description).toContain("Starting cash:** $20,000");
+    expect(cashPanel.embeds[0].data.description).toContain("Starting cash set to $20,000");
+
+    // Invalid values are rejected with no coercion and no lobby update.
+    const badCash = fakeSelect("mono:crules:cash:custom-1", "u1", ["6500"]);
+    await manager.handleInteraction(badCash.interaction as never);
+    expect(badCash.state.replies[0].content).toContain("Nothing changed");
+    expect(customLobby.customRules.startingCash).toBe(20000);
+    expect(messages["lobby-msg"]!.edits).toHaveLength(1);
+
+    const badTax = fakeSelect("mono:crules:tax:custom-1", "u1", ["20"]);
+    await manager.handleInteraction(badTax.interaction as never);
+    expect(badTax.state.replies[0].content).toContain("can't start before salary stops");
+    expect(customLobby.customRules.rentTaxStartMinutes).toBeUndefined();
+
+    const salary = fakeSelect("mono:crules:salary:custom-1", "u1", ["70"]);
+    await manager.handleInteraction(salary.interaction as never);
+    expect(customLobby.customRules.salaryStopMinutes).toBe(70);
+    expect(customLobby.customRules.rentTaxStartMinutes).toBe(70);
+    expect(salary.state.updates[0].embeds[0].data.description).toContain("rent tax start moved to minute 70");
+
+    const badSell = fakeSelect("mono:crules:sellback:custom-1", "u1", ["0.55"]);
+    await manager.handleInteraction(badSell.interaction as never);
+    expect(badSell.state.replies[0].content).toContain("must be 50%, 75%, or 100%");
+    expect(customLobby.customRules.buildingSellBackRatio).toBeUndefined();
+
+    const page = fakeButton("mono:crules:page:building:custom-1", "u1");
+    await manager.handleInteraction(page.interaction as never);
+    expect(page.state.updates[0].embeds[0].data.title).toBe("Custom rules · Building & rounds");
+
+    const toggle = fakeButton("mono:crules:toggle:speed:custom-1", "u1");
+    await manager.handleInteraction(toggle.interaction as never);
+    expect(customLobby.customRules.speedDieEnabled).toBe(true);
+    expect(toggle.state.updates[0].embeds[0].data.description).toContain("Speed Die on.");
+    expect(toggle.state.updates[0].embeds[0].data.title).toBe("Custom rules · Building & rounds");
+
+    const close = fakeButton("mono:crules:close:custom-1", "u1");
+    await manager.handleInteraction(close.interaction as never);
+    expect(close.state.updates[0].content).toContain("closed");
+  });
+
+  it("serves the lobby Rules summary and names the host in permission denials", async () => {
+    const { channel } = makeChannel();
+    const { manager } = makeManager({ "chan-1": channel });
+    const lobby = makeLobby({ id: "m-rules", hostId: "u1" });
+    (manager as any).lobbies.set(lobby.id, lobby);
+
+    const rules = fakeButton("mono:lobby:rules:m-rules", "u2");
+    await manager.handleInteraction(rules.interaction as never);
+    expect(rules.state.replies[0].embeds[0].data.title).toBe("Classic table rules");
+    expect(rules.state.replies[0].embeds[0].data.description).toContain("75-second turns");
+    expect(rules.state.replies[0].embeds[0].data.description).toContain("auction opens at **10%**");
+
+    const start = fakeButton("mono:lobby:start:m-rules", "u2");
+    await manager.handleInteraction(start.interaction as never);
+    expect(start.state.replies[0].content).toContain("Only the host (Alice) can start the game.");
+
+    const addBot = fakeButton("mono:lobby:addbot:m-rules", "u2");
+    await manager.handleInteraction(addBot.interaction as never);
+    expect(addBot.state.replies[0].content).toContain("Only the host (Alice) can add bots.");
+
+    const cancel = fakeButton("mono:lobby:cancel:m-rules", "u2");
+    await manager.handleInteraction(cancel.interaction as never);
+    expect(cancel.state.replies[0].content).toContain("Manage Server");
+    expect(cancel.state.replies[0].content).toContain("Only the host (Alice)");
+
+    // Difficulty picker uses sentence-case bot labels and never Danger for Hard.
+    const picker = fakeButton("mono:lobby:addbot:m-rules", "u1");
+    await manager.handleInteraction(picker.interaction as never);
+    const pickerButtons = picker.state.replies[0].components[0].toJSON().components;
+    expect(pickerButtons.map((b: any) => b.label)).toEqual(["Easy bot", "Normal bot", "Hard bot"]);
+    expect(pickerButtons.some((b: any) => b.style === 4)).toBe(false);
+
+    // Invalid legacy Custom modal fields do not silently coerce.
+    const customLobby = makeLobby({ id: "m-invalid", mode: "custom", messageId: "lobby-msg" });
+    (manager as any).lobbies.set(customLobby.id, customLobby);
+    const invalidModal = fakeModal("mono:modal:custom:m-invalid", "u1", {
+      startingCash: "20,000",
+      turnTimerSeconds: "75",
+      salaryAndTax: "46,61",
+      toggles: "n,y,y",
+      sellBackAndMortgage: "65,7",
+    });
+    await manager.handleInteraction(invalidModal.interaction as never);
+    expect(invalidModal.state.replies[0].content).toContain("were not changed");
+    expect(customLobby.customRules).toEqual({});
+  });
+
+  it("posts dedicated offer messages for multiple trades, enforces roles, and settles in place", async () => {
+    const session = makeSession({
+      id: "gTrade2",
+      players: [
+        { id: "u1", name: "Alice" },
+        { id: "u2", name: "Bob" },
+        { id: "u3", name: "Carol" },
+      ],
+    });
+    session.state.properties[1]!.ownerId = "u1"; // Lidl
+    session.state.properties[3]!.ownerId = "u2"; // Walmart
+    session.messageId = "msg-turn";
+    const { channel, messages, sends } = makeChannel();
+    messages["msg-turn"] = makeMsg("msg-turn");
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    session.tradeDrafts.set("u1", {
+      fromPlayerId: "u1",
+      toPlayerId: "u2",
+      offer: { cash: 100, properties: [1] },
+      request: { cash: 0, properties: [3] },
+    });
+    const send1 = fakeButton(`mono:tb:send:${session.id}`, "u1");
+    await manager.handleInteraction(send1.interaction as never);
+    expect(sends).toHaveLength(1);
+    expect(sends[0].content).toContain("<@u2>");
+    expect(sends[0].content).toContain("offered you a trade");
+    expect(sends[0].embeds[0].data.description).toContain("**Alice gives:** $100 + Lidl (#1, Supermarkets)");
+    expect(sends[0].embeds[0].data.description).toContain("**Bob gives:** Walmart (#3, Supermarkets)");
+    expect(sends[0].embeds[0].data.description).toContain("Expires:** when **Alice** rolls or ends their turn");
+    expect(sends[0].allowedMentions).toEqual({ users: ["u2"] });
+    expect(send1.state.updates[0].content).toContain("Trade offer sent to **Bob**");
+    const trade1 = session.state.pendingTrades[0]!;
+    expect(session.tradeMessageIds!.get(trade1.id)).toBe("sent-1");
+    const offer1Labels = sends[0].components[0].toJSON().components.map((c: any) => c.label);
+    expect(offer1Labels).toEqual(["Accept trade", "Decline", "Withdraw offer"]);
+
+    // Second pending offer gets its own message and ping target.
+    session.tradeDrafts.set("u1", {
+      fromPlayerId: "u1",
+      toPlayerId: "u3",
+      offer: { cash: 50, properties: [] },
+      request: { cash: 50, properties: [] },
+    });
+    const send2 = fakeButton(`mono:tb:send:${session.id}`, "u1");
+    await manager.handleInteraction(send2.interaction as never);
+    expect(sends).toHaveLength(2);
+    expect(sends[1].content).toContain("<@u3>");
+    expect(sends[1].allowedMentions).toEqual({ users: ["u3"] });
+    expect(session.state.pendingTrades).toHaveLength(2);
+    expect(session.tradeMessageIds!.size).toBe(2);
+    expect(session.messageId).toBe("msg-turn");
+    expect(messages["msg-turn"]!.edits).toHaveLength(0);
+    const trade2 = session.state.pendingTrades[1]!;
+
+    // Role guards: proposer cannot accept; non-proposer cannot withdraw.
+    const badAccept = fakeButton(`mono:trade:accept:${trade1.id}:${session.id}`, "u1");
+    await manager.handleInteraction(badAccept.interaction as never);
+    expect(badAccept.state.replies[0].content).toBe("Only Bob can accept this offer.");
+    expect(session.state.pendingTrades).toHaveLength(2);
+
+    const badWithdraw = fakeButton(`mono:trade:cancel:${trade2.id}:${session.id}`, "u2");
+    await manager.handleInteraction(badWithdraw.interaction as never);
+    expect(badWithdraw.state.replies[0].content).toBe("Only Alice can withdraw this offer.");
+
+    // Recipient accepts: offer message updates in place with the actual transferred terms.
+    const accept = fakeButton(`mono:trade:accept:${trade1.id}:${session.id}`, "u2");
+    await manager.handleInteraction(accept.interaction as never);
+    expect(accept.state.updates).toHaveLength(1);
+    expect(accept.state.updates[0].content).toBe("Trade accepted by **Bob**.");
+    expect(accept.state.updates[0].components).toEqual([]);
+    expect(accept.state.updates[0].embeds[0].data.description).toContain(
+      "**Alice gives:** $100 + Lidl (#1, Supermarkets)",
+    );
+    expect(accept.state.updates[0].embeds[0].data.description).toContain(
+      "**Bob gives:** Walmart (#3, Supermarkets)",
+    );
+    expect(accept.state.updates[0].embeds[0].data.description).toContain("Accepted by **Bob**");
+    expect(session.state.properties[1]!.ownerId).toBe("u2");
+    expect(session.state.properties[3]!.ownerId).toBe("u1");
+    expect(session.state.players[0]!.cash).toBe(14900);
+    expect(session.state.players[1]!.cash).toBe(15100);
+    expect(session.state.pendingTrades.map((t) => t.id)).toEqual([trade2.id]);
+    expect(session.tradeMessageIds!.has(trade1.id)).toBe(false);
+
+    // Expiry on end turn updates the remaining offer message and strips its buttons.
+    session.state.phase = { kind: "post_roll" };
+    const end = fakeButton(`mono:game:end:${session.id}`, "u1");
+    await manager.handleInteraction(end.interaction as never);
+    const expiryEdit = messages["sent-2"]!.edits.find((e) => e.content?.includes("expired"));
+    expect(expiryEdit).toBeDefined();
+    expect(expiryEdit.content).toBe("Offer expired when **Alice** ended their turn.");
+    expect(expiryEdit.components).toEqual([]);
+    expect(expiryEdit.allowedMentions).toEqual({ users: [] });
+    expect(session.tradeMessageIds!.size).toBe(0);
+    expect(session.state.pendingTrades).toHaveLength(0);
+  });
+
+  it("enforces the 3-pending-offer cap before proposing", async () => {
+    const session = makeSession({ id: "gCap" });
+    for (let i = 0; i < 3; i++) {
+      session.state.pendingTrades.push({
+        id: `trade-${i}`,
+        fromPlayerId: "u2",
+        toPlayerId: "u1",
+        offer: { cash: 100, properties: [] },
+        request: { cash: 100, properties: [] },
+        createdAtMs: 1,
+      });
+    }
+    session.tradeDrafts.set("u1", {
+      fromPlayerId: "u1",
+      toPlayerId: "u2",
+      offer: { cash: 100, properties: [] },
+      request: { cash: 100, properties: [] },
+    });
+    const { channel, sends } = makeChannel();
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+    const click = fakeButton(`mono:tb:send:${session.id}`, "u1");
+    await manager.handleInteraction(click.interaction as never);
+    expect(click.state.replies[0].content).toContain("already 3 pending offers");
+    expect(sends).toHaveLength(0);
+    expect(session.state.pendingTrades).toHaveLength(3);
+  });
+
+  it("updates the same ephemeral Trade builder when the Set cash modal is submitted", async () => {
+    const session = makeSession({ id: "gCash" });
+    session.tradeDrafts.set("u1", {
+      fromPlayerId: "u1",
+      toPlayerId: "u2",
+      offer: { cash: 0, properties: [] },
+      request: { cash: 0, properties: [] },
+    });
+    const { channel } = makeChannel();
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    const modal = fakeModal(`mono:modal:tradecash:${session.id}`, "u1", {
+      offerCash: "$200",
+      reqCash: "150",
+    });
+    await manager.handleInteraction(modal.interaction as never);
+    const draft = session.tradeDrafts.get("u1")!;
+    expect(draft.offer.cash).toBe(200);
+    expect(draft.request.cash).toBe(150);
+    expect(modal.state.updates).toHaveLength(1);
+    expect(modal.state.updates[0].content).toBe("trade-builder");
+    expect(modal.state.replies).toHaveLength(0);
+
+    const bad = fakeModal(`mono:modal:tradecash:${session.id}`, "u1", {
+      offerCash: "12.5",
+      reqCash: "0",
+    });
+    await manager.handleInteraction(bad.interaction as never);
+    expect(bad.state.replies[0].content).toContain("Nothing changed");
+    expect(session.tradeDrafts.get("u1")!.offer.cash).toBe(200);
+  });
+
+  it("moves Surrender into the More select with an ephemeral confirmation and cancellation", async () => {
+    const session = makeSession({
+      id: "gMore",
+      players: [
+        { id: "u1", name: "Alice" },
+        { id: "u2", name: "Bob" },
+      ],
+    });
+    session.messageId = "msg-board";
+    const { channel, messages, sends } = makeChannel();
+    messages["msg-board"] = makeMsg("msg-board");
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    const select = fakeSelect(`mono:more:${session.id}`, "u1", ["surrender"]);
+    await manager.handleInteraction(select.interaction as never);
+    expect(select.state.replies).toHaveLength(1);
+    expect(select.state.replies[0].flags).toBe(MessageFlags.Ephemeral);
+    const confirmButtons = select.state.replies[0].components[0].toJSON().components;
+    expect(confirmButtons.map((b: any) => b.label)).toEqual([
+      "Surrender and go bankrupt",
+      "Keep playing",
+    ]);
+    expect(confirmButtons[0].style).toBe(4); // Danger only on the confirmation
+    expect(confirmButtons[1].style).toBe(2);
+    expect(session.state.players[0]!.bankrupt).toBe(false);
+    expect(sends).toHaveLength(0);
+
+    const spectator = fakeSelect(`mono:more:${session.id}`, "spectator", ["surrender"]);
+    await manager.handleInteraction(spectator.interaction as never);
+    expect(spectator.state.replies[0].content).toContain("Only an active player");
+
+    const cancel = fakeButton(`mono:surrender:cancel:${session.id}`, "u1");
+    await manager.handleInteraction(cancel.interaction as never);
+    expect(cancel.state.updates[0].content).toContain("Surrender cancelled");
+    expect(session.state.players[0]!.bankrupt).toBe(false);
+
+    const confirm = fakeButton(`mono:surrender:confirm:${session.id}`, "u1");
+    await manager.handleInteraction(confirm.interaction as never);
+    expect(confirm.state.updates[0].content).toContain("You surrendered");
+    expect(session.state.players[0]!.bankrupt).toBe(true);
+    expect(sends.some((s) => s.content === "game-view")).toBe(true);
+    expect(messages["msg-board"]!.edits[0].content).toBe("");
+  });
+
+  it("keeps read-only More actions usable while busy and replies busy to Pause", async () => {
+    const session = makeSession({ id: "gMoreBusy" });
+    const { channel } = makeChannel();
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+    session.busy = true;
+    const companies = fakeSelect(`mono:more:${session.id}`, "u1", ["companies"]);
+    await manager.handleInteraction(companies.interaction as never);
+    expect(companies.state.replies[0].embeds[0].data.title).toContain("Your companies");
+
+    const pause = fakeSelect(`mono:more:${session.id}`, "u1", ["pause"]);
+    await manager.handleInteraction(pause.interaction as never);
+    expect(pause.state.replies[0].content).toContain("⏳");
+    session.busy = false;
+    expect(session.state.pauseVote).toBeNull();
+  });
+
+  it("opens a debt-focused Raise cash hub, supports Sell, and rejects stale Manage clicks", async () => {
+    const session = makeSession({ id: "gMgr" });
+    session.state.properties[1]!.ownerId = "u1"; // Lidl
+    session.state.properties[3]!.ownerId = "u1"; // Walmart
+    session.state.properties[1]!.buildingLevel = 2;
+    session.state.properties[3]!.buildingLevel = 2;
+    session.state.players[0]!.cash = 200;
+    session.state.phase = {
+      kind: "debt",
+      debtorId: "u1",
+      creditorId: "u2",
+      amountOwed: 5000,
+      reason: "Microsoft",
+      isRent: true,
+      deadlineMs: Date.now() + 60_000,
+      onResolved: { type: "post_roll" },
+    };
+    const { channel } = makeChannel();
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    const raise = fakeButton(`mono:game:manage:${session.id}`, "u1");
+    await manager.handleInteraction(raise.interaction as never);
+    expect(raise.state.replies[0].embeds[0].data.description).toContain(
+      "Sell branches or mortgage companies to cover $5,000 (shortfall $4,800).",
+    );
+    const hubButtons = raise.state.replies[0].components[0].toJSON().components;
+    expect(hubButtons.map((b: any) => b.label)).toEqual([
+      "Sell (2)",
+      "Mortgage (0)",
+      "Unmortgage (0)",
+      "Build (0)",
+    ]);
+    expect(hubButtons[0].style).toBe(3);
+
+    const list = fakeButton(`mono:mgr:menu:sell:${session.id}`, "u1");
+    await manager.handleInteraction(list.interaction as never);
+    expect(list.state.updates[0].embeds[0].data.title).toContain("Sell branches (2 eligible)");
+    const sellIds = list.state.updates[0].components
+      .flatMap((row: any) => row.toJSON().components)
+      .map((c: any) => c.custom_id);
+    expect(sellIds).toContain(`mono:mgr:do:sell:1:${session.id}`);
+
+    const doSell = fakeButton(`mono:mgr:do:sell:1:${session.id}`, "u1");
+    await manager.handleInteraction(doSell.interaction as never);
+    expect(session.state.properties[1]!.buildingLevel).toBe(1);
+    expect(session.state.players[0]!.cash).toBeGreaterThan(200);
+    expect(doSell.state.updates[0].embeds[0].data.description).toContain("✅ Sold a building on **Lidl**");
+
+    // Non-current player clicking Manage gets a turn-aware denial pointing at Companies/status.
+    session.state.phase = { kind: "pre_roll" };
+    session.state.currentPlayerIndex = 1;
+    const nonActor = fakeButton(`mono:game:manage:${session.id}`, "u1");
+    await manager.handleInteraction(nonActor.interaction as never);
+    expect(nonActor.state.replies[0].content).toContain("It's Bob's turn");
+    expect(nonActor.state.replies[0].content).toContain("Companies");
+
+    // A stale ephemeral Manage menu explains it is from an earlier turn.
+    const stale = fakeButton(`mono:mgr:menu:build:${session.id}`, "u1");
+    await manager.handleInteraction(stale.interaction as never);
+    expect(stale.state.replies[0].content).toContain("from an earlier turn");
+    expect(stale.state.replies[0].content).toContain("Bob");
+  });
+
+  it("retires the previous prompt/buttons and refreshes timers without mentions or PNGs", async () => {
+    const session = makeSession({ id: "gPrompt" });
+    session.messageId = "msg-old";
+    const { channel, messages, sends } = makeChannel();
+    messages["msg-old"] = makeMsg("msg-old");
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    const roll = fakeButton(`mono:game:roll:${session.id}`, "u1");
+    await manager.handleInteraction(roll.interaction as never);
+    expect(messages["msg-old"]!.edits).toEqual([
+      { content: "", components: [], allowedMentions: { parse: [] } },
+    ]);
+    expect(sends).toHaveLength(1);
+    expect(sends[0].content).toBe("roll-landing");
+    const liveId = session.messageId;
+    expect(liveId).toBe("sent-1");
+
+    await (manager as any).refreshTimerLine(session, Date.now());
+    const timerEdit = messages[liveId!]!.edits.at(-1);
+    expect(timerEdit).toBeDefined();
+    expect(Object.keys(timerEdit).sort()).toEqual(["allowedMentions", "content"]);
+    expect(timerEdit.allowedMentions).toEqual({ parse: [] });
+    expect(timerEdit.content).not.toContain("<@");
+    expect(timerEdit.content).toMatch(/[⏱⚠️]/);
+    expect(timerEdit.content).toContain("Auto-");
+    // The retired message is never edited again by timer refreshes.
+    expect(messages["msg-old"]!.edits).toHaveLength(1);
+  });
+
+  it("keeps auction edits file-free and its timer refresh mention-free", async () => {
+    const session = makeSession({ id: "gAuc2" });
+    beginAuction(session);
+    session.messageId = "msg-board";
+    session.auctionMessageId = "msg-auction";
+    const { channel, messages } = makeChannel();
+    messages["msg-board"] = makeMsg("msg-board");
+    messages["msg-auction"] = makeMsg("msg-auction");
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    await (manager as any).updateAuctionMessage(session);
+    const edit = messages["msg-auction"]!.edits[0];
+    expect(edit.content).toBe("auction-view");
+    expect("files" in edit).toBe(false);
+    expect(messages["msg-board"]!.edits).toHaveLength(0);
+
+    await (manager as any).refreshTimerLine(session, Date.now());
+    const timerEdit = messages["msg-auction"]!.edits.at(-1);
+    expect(timerEdit.allowedMentions).toEqual({ parse: [] });
+    expect(timerEdit.content).not.toContain("<@");
+    expect(Object.keys(timerEdit).sort()).toEqual(["allowedMentions", "content"]);
+  });
+
+  it("rewrites /mp-help onboarding, supports /mp-rules topic switching, and names stop permissions", async () => {
+    const { channel } = makeChannel();
+    const { manager } = makeManager({ "chan-1": channel });
+    const help = fakeCommand("mp-help", "u1", {}, channel);
+    await manager.handleInteraction(help.interaction as never);
+    const helpDesc = help.state.replies[0].embeds[0].data.description as string;
+    expect(helpDesc).toContain("**New here?**");
+    expect(helpDesc).toContain("**On your turn**");
+    expect(helpDesc).toContain("/mp-create");
+    expect(helpDesc).toContain("/mp-profile");
+    expect(helpDesc).toContain("Manage Server or Administrator");
+
+    const rules = fakeCommand("mp-rules", "u1", { topic: "timeouts" }, channel);
+    await manager.handleInteraction(rules.interaction as never);
+    expect(rules.state.replies[0].embeds[0].data.title).toBe("Timeouts & auto-play");
+    expect(rules.state.replies[0].components[0].toJSON().components[0].custom_id).toBe(
+      "mono:rules:topic:0",
+    );
+    const switchTopic = fakeSelect("mono:rules:topic:0", "u1", ["auctions"]);
+    await manager.handleInteraction(switchTopic.interaction as never);
+    expect(switchTopic.state.updates[0].embeds[0].data.title).toBe("Auctions & opening bid");
+    expect(switchTopic.state.updates[0].embeds[0].data.description).toContain("10% of list price");
+
+    const lobby = makeLobby({ id: "m-stop", hostId: "u1" });
+    (manager as any).lobbies.set(lobby.id, lobby);
+    (manager as any).channelToId.set("chan-1", lobby.id);
+    const stop = fakeCommand("mp-stop", "u2", {}, channel);
+    await manager.handleInteraction(stop.interaction as never);
+    expect(stop.state.replies[0].content).toContain("Manage Server");
+    expect(stop.state.replies[0].content).toContain("Administrator");
+    expect((manager as any).lobbies.has(lobby.id)).toBe(true);
+  });
+});
+
+describe("UX follow-up: pause votes, queued auctions, game-over ordering and trade settlement", () => {
+  const queuedAuctionPhase = (position: number) => ({
+    kind: "auction" as const,
+    position,
+    reason: "declined" as const,
+    originPlayerId: "u1",
+    openingBid: position === 1 ? 60 : 120,
+    currentBid: position === 1 ? 60 : 120,
+    highestBidderId: null,
+    eligibleOrder: ["u2", "u3"],
+    currentBidderIndex: 0,
+    passedPlayerIds: [],
+    increments: [2, 10, 50, 100] as const,
+    hasBid: false,
+    deadlineMs: 9_000,
+    resumePhase: "post_roll" as const,
+  });
+
+  it("closes the previous auction and sends a fresh auction message for a queued auction", async () => {
+    const session = makeSession({ id: "gQueue" });
+    session.state.phase = queuedAuctionPhase(3);
+    session.auctionMessageId = "msg-auction";
+    session.auctionImage = {
+      position: 1,
+      buffer: Buffer.from("old-deed"),
+      filename: "auction-lidl.png",
+    };
+    const { channel, messages, sends } = makeChannel();
+    messages["msg-auction"] = makeMsg("msg-auction");
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    vi.mocked(buildAuctionMessage).mockImplementationOnce((snapshot: any) => ({
+      content: "auction-view",
+      embeds: [],
+      components: [],
+      files: [
+        {
+          attachment: Buffer.from(`deed-${snapshot.state.phase.position}`),
+          name: `auction-${snapshot.state.phase.position}.png`,
+        },
+      ],
+    }) as any);
+    const res = {
+      ok: true,
+      events: [
+        {
+          seq: 1,
+          timestampMs: 1,
+          round: 1,
+          type: "auction_won",
+          message: "Alice won Lidl.",
+          data: { position: 1 },
+        },
+        {
+          seq: 2,
+          timestampMs: 1,
+          round: 1,
+          type: "auction_started",
+          message: "Next auction: Walmart.",
+          data: { position: 3 },
+        },
+      ],
+    };
+    await (manager as any).dispatchSessionTransition(session, "auc", "bid", res, Date.now());
+
+    expect(messages["msg-auction"]!.edits).toHaveLength(1);
+    expect(messages["msg-auction"]!.edits[0].content).toBe("auction-closed:1");
+    expect(sends).toHaveLength(1);
+    expect(sends[0].content).toBe("auction-view");
+    expect(sends[0].files[0].name).toBe("auction-3.png");
+    expect(session.auctionMessageId).toBe("sent-1");
+    expect(session.auctionImage).toBeNull();
+  });
+
+  it("handles a queued auction after a bot/timer step with the same close+fresh routing", async () => {
+    const session = makeSession({ id: "gQueueTick" });
+    session.state.phase = queuedAuctionPhase(3);
+    session.auctionMessageId = "msg-auction";
+    session.auctionImage = {
+      position: 1,
+      buffer: Buffer.from("old-deed"),
+      filename: "auction-lidl.png",
+    };
+    const { channel, messages, sends } = makeChannel();
+    messages["msg-auction"] = makeMsg("msg-auction");
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    vi.mocked(buildAuctionMessage).mockImplementationOnce((snapshot: any) => ({
+      content: "auction-view",
+      embeds: [],
+      components: [],
+      files: [
+        {
+          attachment: Buffer.from(`deed-${snapshot.state.phase.position}`),
+          name: `auction-${snapshot.state.phase.position}.png`,
+        },
+      ],
+    }) as any);
+    const res = {
+      ok: true,
+      events: [
+        {
+          seq: 1,
+          timestampMs: 1,
+          round: 1,
+          type: "auction_unsold",
+          message: "Auction for Lidl had no eligible bidders.",
+          data: { position: 1 },
+        },
+        {
+          seq: 2,
+          timestampMs: 1,
+          round: 1,
+          type: "auction_started",
+          message: "Next auction: Walmart.",
+          data: { position: 3 },
+        },
+      ],
+    };
+    await (manager as any).dispatchBotOrTimerTransition(
+      session,
+      "auction",
+      1,
+      res,
+      Date.now(),
+      "Alice",
+    );
+    expect(messages["msg-auction"]!.edits[0].content).toBe("auction-closed:1");
+    expect(sends).toHaveLength(1);
+    expect(sends[0].content).toBe("auction-view");
+    expect(sends[0].files[0].name).toBe("auction-3.png");
+    expect(session.auctionMessageId).toBe("sent-1");
+    expect(session.auctionImage).toBeNull();
+  });
+
+  it("sends the game-over view instead of roll/landing when a roll or BUS ends the game", async () => {
+    const { channel, messages, sends } = makeChannel();
+    messages["msg-board"] = makeMsg("msg-board");
+    messages["msg-board-2"] = makeMsg("msg-board-2");
+    const { manager } = makeManager({ "chan-1": channel });
+
+    const human = makeSession({ id: "gRollOver" });
+    human.messageId = "msg-board";
+    human.state.phase = { kind: "game_over", winnerIds: ["u1"], winningTeam: null };
+    const rollRes = {
+      ok: true,
+      events: [
+        {
+          seq: 1,
+          timestampMs: 1,
+          round: 1,
+          type: "dice_rolled",
+          message: "Alice rolled 4 + 3.",
+          data: { roll: { die1: 4, die2: 3 } },
+        },
+      ],
+    };
+    await (manager as any).dispatchSessionTransition(
+      human,
+      "game",
+      "roll",
+      rollRes,
+      Date.now(),
+    );
+    expect(sends[sends.length - 1].content).toBe("game-view");
+    expect(sends.some((s) => s.content === "roll-landing")).toBe(false);
+
+    const timer = makeSession({ id: "gTimerOver" });
+    timer.messageId = "msg-board-2";
+    timer.state.phase = { kind: "game_over", winnerIds: ["u1"], winningTeam: null };
+    await (manager as any).dispatchBotOrTimerTransition(
+      timer,
+      "pre_roll",
+      null,
+      rollRes,
+      Date.now(),
+      "Alice",
+    );
+    expect(sends[sends.length - 1].content).toBe("game-view");
+    expect(sends.some((s) => s.content === "roll-landing")).toBe(false);
+  });
+
+  it("settles and cleans up the offer message when acceptTrade revalidation fails", async () => {
+    const session = makeSession({
+      id: "gFailTrade",
+      players: [
+        { id: "u1", name: "Alice" },
+        { id: "u2", name: "Bob" },
+        { id: "u3", name: "Carol" },
+      ],
+    });
+    session.state.properties[1]!.ownerId = "u1"; // Lidl
+    session.messageId = "msg-turn";
+    const { channel, messages, sends } = makeChannel();
+    messages["msg-turn"] = makeMsg("msg-turn");
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    session.tradeDrafts.set("u1", {
+      fromPlayerId: "u1",
+      toPlayerId: "u2",
+      offer: { cash: 0, properties: [1] },
+      request: { cash: 600, properties: [] },
+    });
+    const send = fakeButton(`mono:tb:send:${session.id}`, "u1");
+    await manager.handleInteraction(send.interaction as never);
+    expect(sends).toHaveLength(1);
+    const tradeId = session.state.pendingTrades[0]!.id;
+    expect(session.tradeMessageIds!.get(tradeId)).toBe("sent-1");
+
+    // Ownership changes after the offer is posted, so acceptTrade revalidation fails and
+    // the engine cancels the trade.
+    session.state.properties[1]!.ownerId = "u3";
+    const accept = fakeButton(`mono:trade:accept:${tradeId}:${session.id}`, "u2");
+    await manager.handleInteraction(accept.interaction as never);
+
+    expect(accept.state.replies[0].content).toContain("no longer owned");
+    expect(session.state.pendingTrades).toHaveLength(0);
+    expect(session.tradeMessageIds!.has(tradeId)).toBe(false);
+    expect(session.tradeOfferSnapshots!.has(tradeId)).toBe(false);
+    const edit = messages["sent-1"]!.edits.at(-1);
+    expect(edit).toBeDefined();
+    expect(edit.content).toContain("Offer no longer valid");
+    expect(edit.content).toContain("no longer owned");
+    expect(edit.components).toEqual([]);
+    expect(edit.embeds[0].data.title).toContain("Trade expired");
+    expect(session.state.players[0]!.cash).toBe(15000);
+    expect(session.state.players[1]!.cash).toBe(15000);
+    expect(session.state.properties[1]!.ownerId).toBe("u3");
+  });
+
+  it("settles successful decline and withdraw actions in place and cleans offer state", async () => {
+    const session = makeSession({
+      id: "gDeclineWithdraw",
+      players: [
+        { id: "u1", name: "Alice" },
+        { id: "u2", name: "Bob" },
+        { id: "u3", name: "Carol" },
+      ],
+    });
+    session.messageId = "msg-turn";
+    const { channel, messages, sends } = makeChannel();
+    messages["msg-turn"] = makeMsg("msg-turn");
+    const { manager } = makeManager({ "chan-1": channel });
+    (manager as any).sessions.set(session.id, session);
+    (manager as any).channelToId.set("chan-1", session.id);
+
+    session.tradeDrafts.set("u1", {
+      fromPlayerId: "u1",
+      toPlayerId: "u2",
+      offer: { cash: 100, properties: [] },
+      request: { cash: 100, properties: [] },
+    });
+    await manager.handleInteraction(fakeButton(`mono:tb:send:${session.id}`, "u1").interaction as never);
+    session.tradeDrafts.set("u1", {
+      fromPlayerId: "u1",
+      toPlayerId: "u3",
+      offer: { cash: 50, properties: [] },
+      request: { cash: 50, properties: [] },
+    });
+    await manager.handleInteraction(fakeButton(`mono:tb:send:${session.id}`, "u1").interaction as never);
+    expect(sends).toHaveLength(2);
+    const trade1 = session.state.pendingTrades[0]!;
+    const trade2 = session.state.pendingTrades[1]!;
+    expect(trade1.toPlayerId).toBe("u2");
+    expect(trade2.toPlayerId).toBe("u3");
+
+    const decline = fakeButton(`mono:trade:decline:${trade1.id}:${session.id}`, "u2");
+    await manager.handleInteraction(decline.interaction as never);
+    expect(decline.state.updates[0].content).toBe("Trade declined by **Bob**. Offer closed.");
+    expect(decline.state.updates[0].components).toEqual([]);
+    expect(session.state.pendingTrades.map((t) => t.id)).toEqual([trade2.id]);
+    expect(session.tradeMessageIds!.has(trade1.id)).toBe(false);
+    expect(session.tradeMessageIds!.get(trade2.id)).toBe("sent-2");
+    expect(session.state.players[0]!.cash).toBe(15000);
+    expect(session.state.players[1]!.cash).toBe(15000);
+
+    const withdraw = fakeButton(`mono:trade:cancel:${trade2.id}:${session.id}`, "u1");
+    await manager.handleInteraction(withdraw.interaction as never);
+    expect(withdraw.state.updates[0].content).toBe(
+      "Trade withdrawn by **Alice**. Offer closed.",
+    );
+    expect(withdraw.state.updates[0].components).toEqual([]);
+    expect(session.state.pendingTrades).toHaveLength(0);
+    expect(session.tradeMessageIds!.size).toBe(0);
+    expect(session.tradeOfferSnapshots!.size).toBe(0);
   });
 });

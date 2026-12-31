@@ -43,6 +43,12 @@ export interface ActiveGameSession {
   casinoPicks: Map<string, number[]>;
   /** Temporary ephemeral trade drafts keyed by playerId. */
   tradeDrafts: Map<string, TradeDraft>;
+  /** Dedicated public trade-offer message IDs keyed by tradeId. */
+  tradeMessageIds?: Map<string, string>;
+  /** Snapshot of the offer terms when its public message was posted, keyed by tradeId. */
+  tradeOfferSnapshots?: Map<string, TradeOfferSnapshot>;
+  /** Cached rendered auction deed PNG for the current auction session. */
+  auctionImage?: { position: number; buffer: Buffer; filename: string } | null;
   /** Timestamp of last bot action for readable pacing in Discord. */
   lastBotStepAtMs: number;
   /** Timestamp of last lightweight content-only countdown timer edit (every 4s). */
@@ -55,4 +61,13 @@ export interface ActiveGameSession {
   statsTracker?: Map<string, PlayerGameStatsDelta>;
   /** Guards against recording end-of-game XP & achievements more than once. */
   statsRecorded?: boolean;
+}
+
+/** Minimal trade terms snapshot stored in the session for settled/expired offer summaries. */
+export interface TradeOfferSnapshot {
+  id: string;
+  fromPlayerId: string;
+  toPlayerId: string;
+  offer: TradeOfferSide;
+  request: TradeOfferSide;
 }
