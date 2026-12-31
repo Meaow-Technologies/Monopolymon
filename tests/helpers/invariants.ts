@@ -577,6 +577,12 @@ export function checkInvariants(state: GameState): Violation[] {
     if (!isFiniteNum(vote.deadlineMs)) {
       push("state.pause-vote-deadline", "medium", "pause vote deadline must be finite");
     }
+    if (!isFiniteNum(vote.startedAtMs) || vote.startedAtMs > vote.deadlineMs) {
+      push("state.pause-vote-start", "medium", "pause vote must record a finite start no later than its deadline", {
+        startedAtMs: vote.startedAtMs,
+        deadlineMs: vote.deadlineMs,
+      });
+    }
   }
   if (!isFiniteNum(state.elapsedActiveMs) || state.elapsedActiveMs < 0) {
     push("state.elapsed-active", "medium", "elapsedActiveMs must be a non-negative finite number", {

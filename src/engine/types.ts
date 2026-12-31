@@ -328,6 +328,8 @@ export interface TradeOffer {
 export interface PauseVoteState {
   requestedBy: string;
   approvals: string[];
+  /** When the vote opened (informational; the turn clock is suspended via turnTimerSuspendedAtMs). */
+  startedAtMs: number;
   deadlineMs: number;
 }
 

@@ -925,13 +925,154 @@ describe("pause deadline preservation (F5)", () => {
     confirmResume(state, "p1", 90_000);
     confirmResume(state, "p2", 90_000);
     expect(state.paused).toBe(false);
-    expect(state.turnStartedAtMs).toBe(59_900); // 0 + paused duration (30.1s -> 90s)
+    // 0.1s of voting + 59.9s paused are both refunded; the player keeps their full turn.
+    expect(state.turnStartedAtMs).toBe(60_000);
 
-    handleTimeout(state, 134_899);
+    handleTimeout(state, 134_999);
     expect(state.players[0]!.consecutiveTimeouts).toBe(0);
-    handleTimeout(state, 134_900, seqRng([0, 0.2]));
+    handleTimeout(state, 135_000, seqRng([0, 0.2]));
     expect(state.players[0]!.consecutiveTimeouts).toBe(1);
     expect(state.phase.kind).toBe("buy_decision");
+  });
+
+  it("freezes the turn clock while a pause vote is still open past the turn deadline", () => {
+    const state = mk("classic", ["p1", "p2"]);
+    state.turnStartedAtMs = 0;
+    requestPause(state, "p1", 70_000); // vote is open from 70s to 100s; turn deadline was 75s
+
+    const midVote = handleTimeout(state, 76_000);
+    expect(midVote.events.some((e) => e.type === "player_timeout")).toBe(false);
+    expect(state.players[0]!.consecutiveTimeouts).toBe(0);
+    expect(state.phase.kind).toBe("pre_roll");
+
+    handleTimeout(state, 100_000); // vote times out and is declined
+    expect(state.pauseVote).toBeNull();
+    expect(state.turnStartedAtMs).toBe(30_000); // 30s of voting refunded
+    expect(state.players[0]!.consecutiveTimeouts).toBe(0);
+
+    handleTimeout(state, 104_999);
+    expect(state.players[0]!.consecutiveTimeouts).toBe(0);
+    handleTimeout(state, 105_000, seqRng([0, 0.2]));
+    expect(state.players[0]!.consecutiveTimeouts).toBe(1);
+  });
+
+  it("refunds the voting interval when a pause vote is declined", () => {
+    const state = mk("classic", ["p1", "p2"]);
+    state.turnStartedAtMs = 0;
+    requestPause(state, "p1", 10_000);
+    expect(votePause(state, "p2", false, 25_000).ok).toBe(true);
+    expect(state.pauseVote).toBeNull();
+    expect(state.turnStartedAtMs).toBe(15_000);
+
+    handleTimeout(state, 89_999);
+    expect(state.players[0]!.consecutiveTimeouts).toBe(0);
+    handleTimeout(state, 90_000, seqRng([0, 0.2]));
+    expect(state.players[0]!.consecutiveTimeouts).toBe(1);
+  });
+
+  it("records the Chance tile where the card was drawn on chance_drawn", () => {
+    const state = mk("classic", ["p1", "p2"]);
+    state.players[0]!.position = 4;
+    state.players[0]!.cash = 50_000;
+    const res = rollDice(state, "p1", 1000, seqRng([0, 0.2])); // 3 -> #7 Chance
+    expect(res.ok).toBe(true);
+    const chanceEv = res.events.find((e) => e.type === "chance_drawn");
+    expect(chanceEv).toBeTruthy();
+    expect(chanceEv!.data?.["position"]).toBe(7);
+  });
+
+  it("credits only the overlap when a pause vote spans a turn change", () => {
+    const state = mk("classic", ["p1", "p2"]);
+    state.phase = { kind: "post_roll" };
+    state.turnStartedAtMs = 0;
+    requestPause(state, "p1", 10_000); // vote 10s..40s
+
+    // p1 ends their turn mid-vote; p2's turn starts at 20s while the vote is still open.
+    expect(endTurn(state, "p1", 20_000).ok).toBe(true);
+    expect(getCurrentPlayer(state).id).toBe("p2");
+    expect(state.turnStartedAtMs).toBe(20_000);
+    expect(state.turnTimerSuspendedAtMs).toBe(20_000); // p2's clock frozen while vote is open
+
+    handleTimeout(state, 40_000); // vote times out
+    expect(state.pauseVote).toBeNull();
+    // p2 keeps a full turn: 20s of voting refunded (not 30s, which would include p1's turn).
+    expect(state.turnStartedAtMs).toBe(40_000);
+    expect(state.turnTimerSuspendedAtMs).toBeNull();
+    handleTimeout(state, 114_999);
+    expect(state.players[1]!.consecutiveTimeouts).toBe(0);
+    handleTimeout(state, 115_000, seqRng([0, 0.2]));
+    expect(state.players[1]!.consecutiveTimeouts).toBe(1);
+  });
+
+  it("treats a vote approved after its deadline as timed out, not paused", () => {
+    const state = mk("classic", ["p1", "p2"]);
+    state.turnStartedAtMs = 0;
+    requestPause(state, "p1", 10_000); // vote 10s..40s
+    const late = votePause(state, "p2", true, 50_000); // approval arrives 10s late
+    expect(late.ok).toBe(true);
+    expect(late.events.some((e) => e.type === "info" && e.message.includes("timed out"))).toBe(true);
+    expect(state.paused).toBe(false);
+    expect(state.pauseVote).toBeNull();
+    // Only the 30s vote window (10s..40s) is refunded, never the 10s after the deadline.
+    expect(state.turnStartedAtMs).toBe(30_000);
+    expect(state.turnTimerSuspendedAtMs).toBeNull();
+    handleTimeout(state, 104_999);
+    expect(state.players[0]!.consecutiveTimeouts).toBe(0);
+    handleTimeout(state, 105_000, seqRng([0, 0.2]));
+    expect(state.players[0]!.consecutiveTimeouts).toBe(1);
+  });
+
+  it("does not double-credit a pause vote that overlaps an auction", () => {
+    const state = mk("classic", ["p1", "p2"]);
+    state.phase = { kind: "buy_decision", playerId: "p1", position: 3, price: 600 };
+    state.turnStartedAtMs = 0;
+    expect(declineProperty(state, "p1", 10_000).ok).toBe(true); // auction 10s..30s, clock suspended
+    requestPause(state, "p1", 15_000); // vote 15s..45s; overlaps the auction
+    expect(state.turnTimerSuspendedAtMs).toBe(10_000);
+
+    handleTimeout(state, 30_000); // auction expires while the vote is still open
+    const afterAuction = phaseOf(state);
+    expect(afterAuction.kind).not.toBe("auction");
+    expect(state.pauseVote).not.toBeNull();
+    expect(state.turnTimerSuspendedAtMs).toBe(10_000); // suspension continues through the vote
+
+    handleTimeout(state, 45_000); // vote times out
+    expect(state.pauseVote).toBeNull();
+    // Suspended continuously 10s..45s (auction + vote): 10s of play elapsed, full 75s remains.
+    expect(state.turnStartedAtMs).toBe(35_000);
+    handleTimeout(state, 109_999);
+    expect(state.players[0]!.consecutiveTimeouts).toBe(0);
+    handleTimeout(state, 110_000, seqRng([0, 0.2]));
+    expect(state.players[0]!.consecutiveTimeouts).toBe(1);
+  });
+
+  it("keeps the vote interval when the vote ends during a debt", () => {
+    const state = mk("classic", ["p1", "p2"]);
+    state.players[0]!.position = 0;
+    state.players[0]!.cash = 10;
+    state.properties[3]!.ownerId = "p2";
+    state.properties[39]!.ownerId = "p1";
+    state.turnStartedAtMs = 0;
+    requestPause(state, "p1", 10_000); // vote opens at 10s
+    const rolled = rollDice(state, "p1", 15_000, seqRng([0, 0.2])); // lands on #3 Walmart, opens rent debt
+    expect(rolled.ok).toBe(true);
+    expect(phaseOf(state).kind).toBe("debt");
+    expect(state.turnTimerSuspendedAtMs).toBe(10_000);
+
+    expect(votePause(state, "p2", false, 20_000).ok).toBe(true); // declined during debt
+    expect(state.pauseVote).toBeNull();
+    expect(state.turnTimerSuspendedAtMs).toBe(10_000); // debt keeps the clock frozen
+
+    expect(mortgageProperty(state, "p1", 39, 25_000).ok).toBe(true);
+    expect(payDebt(state, "p1", 30_000).ok).toBe(true);
+    expect(phaseOf(state).kind).toBe("post_roll");
+    // Frozen 10s..30s (vote + debt): 10s of play elapsed, so 65s remain.
+    expect(state.turnStartedAtMs).toBe(20_000);
+    expect(state.turnTimerSuspendedAtMs).toBeNull();
+    handleTimeout(state, 94_999);
+    expect(state.players[0]!.consecutiveTimeouts).toBe(0);
+    handleTimeout(state, 95_000);
+    expect(state.players[0]!.consecutiveTimeouts).toBe(1);
   });
 
   it("does not over-credit a turn that started during the pause", () => {

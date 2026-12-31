@@ -68,15 +68,26 @@ function timerNow(state: GameState, nowMs: number): number {
 }
 
 /**
- * Suspends the turn timer while the phase is an auction or debt, and shifts
- * `turnStartedAtMs` by the suspended duration when the turn resumes.
+ * True while the turn clock must not run: during an auction, during debt resolution,
+ * or while a pause vote is open. Suspension is tracked as one interval so overlapping
+ * reasons (for example a vote that starts during an auction) are never double-counted.
+ */
+function isTurnClockSuspended(state: GameState): boolean {
+  return state.phase.kind === "auction" || state.phase.kind === "debt" || state.pauseVote !== null;
+}
+
+/**
+ * Suspends the turn timer while `isTurnClockSuspended` holds, and shifts `turnStartedAtMs`
+ * by the suspended duration when the clock starts running again. When a new turn starts
+ * mid-suspension, `advanceToNextTurn` resets the interval and calls this immediately so the
+ * new turn is only credited for time from its own start.
  */
 function updateTurnTimerSuspension(state: GameState, nowMs: number): void {
   if (state.phase.kind === "game_over") {
     state.turnTimerSuspendedAtMs = null;
     return;
   }
-  if (state.phase.kind === "auction" || state.phase.kind === "debt") {
+  if (isTurnClockSuspended(state)) {
     if (state.turnTimerSuspendedAtMs === null) {
       state.turnTimerSuspendedAtMs = timerNow(state, nowMs);
     }
@@ -397,7 +408,7 @@ function resolveCurrentSpace(
           "chance_drawn",
           `${player.name} drew Chance: ${card.title} — ${card.description}`,
           player.id,
-          { cardId },
+          { cardId, position: space.position },
         ),
       );
       resolveChanceCard(state, player, cardId, diceTotal, nowMs, rng, events, depth);
@@ -2936,11 +2947,15 @@ export function requestPause(state: GameState, playerId: string, nowMs = Date.no
   state.pauseVote = {
     requestedBy: playerId,
     approvals: [playerId],
+    startedAtMs: nowMs,
     deadlineMs: nowMs + state.rules.pauseVoteTimerSeconds * 1000,
   };
 
   if (active.every((p) => state.pauseVote!.approvals.includes(p.id))) {
     pauseGameNow(state, nowMs, events);
+  } else {
+    // Freeze the turn clock for as long as the vote is open.
+    updateTurnTimerSuspension(state, nowMs);
   }
   return ok(events);
 }
@@ -2953,12 +2968,24 @@ export function votePause(
   nowMs = Date.now(),
 ): ActionResult {
   if (!state.pauseVote) return fail("No pause vote is active.");
+
+  // A vote that has passed its deadline is already declined, even if the tick that
+  // settles it has not run yet. Close it at the deadline so a late approval cannot
+  // turn a timed-out vote into a pause (and cannot credit time beyond the deadline).
+  if (nowMs >= state.pauseVote.deadlineMs) {
+    const deadlineMs = state.pauseVote.deadlineMs;
+    state.pauseVote = null;
+    updateTurnTimerSuspension(state, deadlineMs);
+    return ok([emitEvent(state, nowMs, "info", "Pause vote timed out and was declined.")]);
+  }
+
   const player = getPlayer(state, playerId);
   if (!player || player.bankrupt) return fail("Only active players can vote.");
 
   const events: GameEvent[] = [];
   if (!approve) {
     state.pauseVote = null;
+    updateTurnTimerSuspension(state, nowMs);
     events.push(emitEvent(state, nowMs, "info", `${player.name} declined the pause request.`, player.id));
     return ok(events);
   }
@@ -2980,6 +3007,8 @@ function pauseGameNow(state: GameState, nowMs: number, events: GameEvent[]): voi
   state.pausedAtMs = nowMs;
   state.pauseVote = null;
   state.resumeConfirmations = [];
+  // Closing the vote resumes the clock; the pause then freezes it again via pausedAtMs.
+  updateTurnTimerSuspension(state, nowMs);
   events.push(emitEvent(state, nowMs, "game_paused", "Game paused! All players must confirm to resume."));
 }
 
@@ -3018,11 +3047,19 @@ export function handleTimeout(
   const events: GameEvent[] = [];
 
   if (state.pauseVote && nowMs >= state.pauseVote.deadlineMs) {
+    // The vote expires at its deadline; the turn clock is only frozen until then even if
+    // this tick arrives late.
+    const voteDeadlineMs = state.pauseVote.deadlineMs;
     state.pauseVote = null;
+    updateTurnTimerSuspension(state, voteDeadlineMs);
     events.push(emitEvent(state, nowMs, "info", "Pause vote timed out and was declined."));
   }
 
   if (state.paused) return ok(events);
+  // A pause vote freezes the turn clock; only an auction/debt deadline keeps running during it.
+  if (state.pauseVote && state.phase.kind !== "auction" && state.phase.kind !== "debt") {
+    return ok(events);
+  }
 
   // Auctions and debts have their own deadlines; the turn timer is not evaluated during them.
   if (state.phase.kind === "auction" && state.phase.deadlineMs !== null && nowMs >= state.phase.deadlineMs) {
