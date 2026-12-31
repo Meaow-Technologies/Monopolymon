@@ -15,6 +15,9 @@ It is deliberately honest about what is proven and what is tested:
   adopt the same invariant IDs, and fail with `mode`, `seed`, `step`, `action`, and phase.
 - The invariant checker lives in `tests/helpers/invariants.ts` (`checkInvariants`,
   `checkTransition`, `checkEventAccounting`). It checks ~190 named predicates.
+- At the UI/UX refresh the suite is **12 test files / 302 tests**; the design side is guarded
+  separately by `tests/design_tokens.test.ts` (50 tests) and `tests/render.test.ts` (24 tests),
+  described in [§1.9](#19-rendering-and-design-invariants).
 
 Run the fast suite:
 
@@ -175,6 +178,17 @@ Predicates:
 - The turn clock is suspended while an auction/debt is unresolved
   (`turnTimerSuspendedAtMs`); returning to a turn phase shifts `turnStartedAtMs` by that
   interval, so waiting on another player's resolution cannot trigger an immediate timeout.
+- While a pause vote is open the turn clock is frozen: a pause vote is a suspension reason in
+  `isTurnClockSuspended` alongside auction/debt, so `turnTimerSuspendedAtMs` tracks **one
+  continuous interval** and overlapping reasons are never double-credited. `PauseVoteState`
+  records `startedAtMs` and `deadlineMs` (30 s); `requestPause` opens the suspension, decline or
+  approval closes it (approval goes through `pauseGameNow`), and a timeout closes it **at the
+  vote deadline** even if the tick arrives late (`updateTurnTimerSuspension(state, voteDeadline)`).
+  `handleTimeout` does not evaluate the turn deadline during a turn-phase vote. If the turn
+  changes while a vote is open, `advanceToNextTurn` resets the interval and re-suspends the new
+  turn from its own start, so only the overlap is refunded. An auction or debt deadline keeps
+  running during the vote. The vote closes into either a pause or a normal turn, with no state
+  left half-open.
 - `paused ⇔ pausedAtMs !== null`; `handleTimeout` does not resolve deadlines while paused;
   `confirmResume` shifts `turnStartedAtMs`, current auction/debt deadlines, parked queues, and
   the suspension timestamp by the actual paused duration (timers created during the pause are
@@ -199,11 +213,17 @@ Argument:
   continuations (buy, decline+auction, debts, collect cards) call it for the current player.
 
 Historical counterexamples: F1 (per-tick timeout cascade during auction/debt), F3 (M1 leak to
-next player), F5 (pause deadlines weren't shifted), F8 (out-of-turn flags leaked; post-wait
-timeouts charged immediately after auction/debt).
+next player), F5 (pause deadlines weren't shifted; a pause vote let the turn deadline expire
+while the vote was still open), F8 (out-of-turn flags leaked; post-wait timeouts charged
+immediately after auction/debt).
 
-Checks: `regression_properties.test.ts` F1/F3/F5, `engine_regressions.test.ts` (50 tests),
-rollout + fuzz property tests (timers, pauses, surrender, M1, etc.).
+Checks: `regression_properties.test.ts` F1/F3/F5, `engine_regressions.test.ts` (**57 tests**,
+including the pause-vote clock tests "freezes the turn clock while a pause vote is still open
+past the turn deadline", "refunds the voting interval when a pause vote is declined", "credits
+only the overlap when a pause vote spans a turn change", "does not double-credit a pause vote
+that overlaps an auction", "keeps the vote interval when the vote ends during a debt" and
+"preserves remaining turn time instead of granting a fresh timer"), rollout + fuzz property
+tests (timers, pauses, pause votes, surrender, M1, etc.).
 
 ### 1.7 Trades and helper parity
 
@@ -211,8 +231,8 @@ Predicates:
 
 - Trades are valid only in `pre_roll`, `jail_turn`, `buy_decision` (for the current player) or
   `debt` (for the debtor); acceptance re-checks the same phase gate.
-- Pending trades expire/cancel when the phase or turn context makes them invalid, and are
-  cleared at turn advance/handover.
+- Pending trades expire/cancel when the phase or turn context makes them invalid (offers expire
+  when the proposer rolls or ends their turn), and are cleared at turn advance/handover.
 - `getUpgradableProperties`, `getMortgageableProperties`, `getUnmortgageableProperties` exactly
   match the positions/actions accepted by `buildUpgrade`, `mortgageProperty`,
   `unmortgageProperty`; trade balance accepts exactly `max ≤ 2 × min` and rejects empty sides.
@@ -247,6 +267,47 @@ guards on chance chains; bounded turn-skip loops).
 Checks: determinism tests in `invariants.property.test.ts`, `engine_regressions.test.ts`, and
 `npm run simulate` (100 games, identical aggregate stats across repeated runs).
 
+### 1.9 Rendering and design invariants
+
+These are machine-checked properties of the "Certificate + Table" design system (see
+[DESIGN.md](DESIGN.md)). They are invariants over the committed tokens, renderers, previews and
+assets, not engine state:
+
+- **Contrast:** auto-ink (`pickInk`) on all 10 group bands passes ≥ 4.5:1 in both themes (20
+  pairs); band vs both tile surfaces ≥ 3.0:1; the five owner seal fills ≥ 4.5:1; semantic board
+  colours pass ≥ 4.5:1 in every board context used; semantic card inks and paper text roles
+  pass ≥ 4.5:1 on their theme paper.
+- **Fixed seat order and parity:** `SEAT_SHAPES = ["diamond","star","crown","hex","shield"]`,
+  the five seal fills and seat numerals are identical in both themes, on board chips, cards and
+  tokens, and match the chat glyph order (`TOKEN_EMOJIS`).
+- **Typography and token discipline:** modern keeps its navy/emerald/brass identity; the
+  approved four families and weight roles are bundled with OFL licence files and register from
+  the repository; no hard-coded hex outside `tokens.ts`/`themes.ts`; no font fallback strings or
+  child-process spawning in the renderer.
+- **Fit:** all 28 names fit their board tile on one line (28–30 px Barlow Condensed Bold), the
+  spotlight title (64/52 px) and the deed title; only two board aliases are needed
+  (`Qatar Air`, `Turkish Air`); prices fit the 112 px pill; tax names/amounts, Chance titles and
+  corner copy fit their boxes.
+- **Occlusion:** for all 40 tiles × 1–5 tokens, anchors keep spacing ≥ diameter + 4 and tokens
+  stay inside the tile without intersecting `getTokenExclusionRects` (names, prices, seals,
+  chance/tax labels, corner copy, jail bars).
+- **One vocabulary:** one tier vocabulary across deed, landing slip and tests; canonical Finance
+  and Industry ladders with worked examples; full `$N,NNN` money formatting; mortgage copy uses
+  the words banner plus the compact `MORTGAGED · 4r` pill; Chance card title = action and body =
+  only the extra clause.
+- **Landing slip state model:** `buildSlipModel` maps unowned / current player / mortgaged /
+  rent debt / rent paid / owner in Jail to the documented hero labels and sublines, including
+  the "viewed from elsewhere" RENT DUE case and the industry actual-roll case.
+- **Asset and preview inventory:** the required previews exist; `system-sheet.png` is 1400×1000;
+  `assets/branding/bot-pfp.png` is 512×512. `tests/render.test.ts` covers the avatar at
+  32/48/64/128, Chance destination highlighting and async/sync byte equality.
+- **Manual visual review:** 420 px (Discord embed size), 550 px and 390 px renders are inspected
+  with `read_image`; fit/contrast that depends on human judgment (e.g. a new tile label) is not
+  fully captured by the automated checks.
+
+Checks: `tests/design_tokens.test.ts`, `tests/render.test.ts`; regenerate and diff assets with
+`npm run generate:assets && git diff --exit-code -- assets`.
+
 ## 2. Fixed Counterexamples → Regression Properties
 
 | Bug family | Historical counterexample | Property / regression guard |
@@ -260,14 +321,18 @@ Checks: determinism tests in `invariants.property.test.ts`, `engine_regressions.
 | F7 trade phase | Pre-roll trade accepted mid-auction; debtor trade survived past debt/turn | F7 regression tests; phase gate predicate; rollouts |
 | F8 out-of-turn flags | Showdown build limit / trade allowance consumed by debt-time actions | Regression tests in `engine_regressions.test.ts` |
 | F9 invalid positions | Negative/fractional positions threw inside engine handlers | F9 regression tests; action validation |
-| F10 docs/messages | Custom opening message hardcoded "90% off"; custom rules count drift; stale 200-event log references | Docs updated; `startAuction` computes discount from rules; no event log references remain |
+| F10 docs/messages | Custom opening message hardcoded "90% off"; custom rules count drift; stale write-only event-log references | Docs updated; `startAuction` computes discount from rules; no event log references remain; `/mp-rules` derives values from the active `RulesConfig` |
 
 Application-layer bugs (Custom Bid modal routing, tick error isolation, lobby start race, message
 history overwrites, thread fallback clobber, profile store corruption, casino pick leakage,
 spectator trade crash, deferred-error follow-up, etc.) are covered by
 `tests/discord_session.test.ts`, `tests/discord_views.test.ts`, `tests/profile_store.test.ts`,
-and `tests/render.test.ts`. Render correctness (unowned/jailed rent highlight, HUD time, PNG
-dimensions, async/sync byte equality, theme store atomicity) is covered by `tests/render.test.ts`.
+and `tests/render.test.ts`. The UI refresh added coverage for the Custom rules panel, trade-offer
+role checks and expiry, the More actions select, phase prompts/timers, alt text and the text
+board in `tests/discord_views.test.ts` (45 tests) and `tests/discord_session.test.ts` (40 tests).
+Render correctness (unowned/jailed rent highlight, HUD time, PNG dimensions, async/sync byte
+equality, theme store atomicity) is covered by `tests/render.test.ts`; design tokens, fit,
+occlusion and preview inventory are covered by `tests/design_tokens.test.ts`.
 
 ## 3. Limitations
 
