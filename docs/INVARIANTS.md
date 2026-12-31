@@ -299,8 +299,9 @@ assets, not engine state:
   rent debt / rent paid / owner in Jail to the documented hero labels and sublines, including
   the "viewed from elsewhere" RENT DUE case and the industry actual-roll case.
 - **Asset and preview inventory:** the required previews exist; `system-sheet.png` is 1400×1000;
-  `assets/branding/bot-pfp.png` is 512×512. `tests/render.test.ts` covers the avatar at
-  32/48/64/128, Chance destination highlighting and async/sync byte equality.
+  `assets/branding/bot-pfp.png` is 512×512 and matches the rasterization of its source
+  `assets/branding/bot-logo.svg` (transparent corners are intentional for Discord's circle crop).
+  `tests/render.test.ts` covers the avatar at 32/48/64/128, Chance destination highlighting and async/sync byte equality.
 - **Manual visual review:** 420 px (Discord embed size), 550 px and 390 px renders are inspected
   with `read_image`; fit/contrast that depends on human judgment (e.g. a new tile label) is not
   fully captured by the automated checks.

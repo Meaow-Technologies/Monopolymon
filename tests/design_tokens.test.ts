@@ -1000,9 +1000,10 @@ describe("buildSlipModel hero states", () => {
 // Brand avatar
 // ---------------------------------------------------------------------------
 
-describe("original brand avatar", () => {
-  it("renders 512/64/48/32 with the emerald M on a navy field and brass keyline", async () => {
-    const { renderBrandAvatarPng } = await import("../src/render/index.js");
+describe("bot emblem avatar", () => {
+  it("rasterizes the SVG emblem at 512/64/48/32 with transparent corners", async () => {
+    const { renderBrandAvatarPng, resolveBrandLogoPath } = await import("../src/render/index.js");
+    expect(resolveBrandLogoPath().endsWith("assets/branding/bot-logo.svg")).toBe(true);
     const png = renderBrandAvatarPng(512);
     const image = await loadImage(png);
     expect(image.width).toBe(512);
@@ -1011,27 +1012,43 @@ describe("original brand avatar", () => {
     const ctx = canvas.getContext("2d");
     ctx.drawImage(image, 0, 0);
     const data = ctx.getImageData(0, 0, 512, 512).data;
-    let emerald = 0;
-    let brass = 0;
     let opaque = 0;
+    let transparent = 0;
+    let gold = 0;
+    let darkGreen = 0;
+    let teal = 0;
+    let red = 0;
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i]!;
       const g = data[i + 1]!;
       const b = data[i + 2]!;
-      if (data[i + 3] === 255) opaque += 1;
-      // emerald (#34D399-ish): strong green, low red, medium blue
-      if (g > 170 && r < 110 && b > 110 && b < 210) emerald += 1;
-      // brass (#F2C14E-ish): high red + green, lower blue
-      if (r > 200 && g > 150 && g < 220 && b < 120) brass += 1;
+      const a = data[i + 3]!;
+      if (a === 255) opaque += 1;
+      else if (a === 0) transparent += 1;
+      if (a > 200 && r > 200 && g > 140 && b < 150) gold += 1;
+      if (a > 200 && g > 50 && g < 150 && r < 80 && b < 110 && g > r) darkGreen += 1;
+      if (a > 200 && g > 170 && r < 150 && b > 120 && b < 235) teal += 1;
+      if (a > 200 && r > 140 && g < 90 && b < 100) red += 1;
     }
-    expect(opaque).toBe(512 * 512);
-    expect(emerald).toBeGreaterThan(12_000);
-    expect(brass).toBeGreaterThan(2_000);
-    for (const size of [64, 48, 32]) {
+    // The badge is a circle: opaque field, transparent corners, gold coin ring, emerald core.
+    expect(opaque).toBeGreaterThan(160_000);
+    expect(transparent).toBeGreaterThan(70_000);
+    expect(gold).toBeGreaterThan(15_000);
+    expect(darkGreen).toBeGreaterThan(35_000);
+    expect(teal).toBeGreaterThan(800);
+    expect(red).toBeGreaterThan(3_000);
+    const corner = ctx.getImageData(0, 0, 1, 1).data;
+    expect(corner[3]).toBe(0);
+    const center = ctx.getImageData(256, 256, 1, 1).data;
+    expect(center[3]).toBe(255);
+    for (const size of [128, 64, 48, 32]) {
       const small = await loadImage(renderBrandAvatarPng(size));
       expect(small.width).toBe(size);
       expect(small.height).toBe(size);
     }
+    // The committed avatar is generated from the SVG, byte for byte.
+    expect(readFileSync(join(process.cwd(), "assets", "branding", "bot-pfp.png")).equals(png)).toBe(true);
+    expect(existsSync(join(process.cwd(), "assets", "branding", "bot-logo.svg"))).toBe(true);
   });
 });
 

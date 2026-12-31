@@ -15,7 +15,7 @@ Source of truth lives in code, not in this document:
 | Paper certificate shell, fitted text, pills, tinted rows | `src/render/cardKit.ts` |
 | Tile geometry, token anchors, token exclusion rects | `src/render/geometry.ts` |
 | Shapes, glyphs, seals, dice, emblems | `src/render/drawHelpers.ts`, `companySymbols.ts` |
-| Brand avatar | `src/render/branding.ts` |
+| Brand avatar | `src/render/branding.ts` (rasterizes `assets/branding/bot-logo.svg`) |
 | Invariants and tests | `tests/design_tokens.test.ts`, `tests/render.test.ts` |
 | Asset generation and the visual reference sheet | `scripts/generate-assets.ts`, `assets/previews/system-sheet.png` |
 
@@ -200,14 +200,16 @@ arrow and composes a 900×900 paper slip on a 1084 px overlay:
 
 `npm run generate:assets` deterministically writes every committed asset: both theme packs
 (boards, dice, tokens, space/chance cards), all previews (showcases, spotlights, deeds,
-space/chance cards), `assets/branding/bot-pfp.png`, and `assets/previews/system-sheet.png`
-(1400×1000 — ramps, seals, levels, type specimen, materials, semantic inks, legend, contrast
-summary). Inputs are fixed: bundled OFL fonts, seeded RNG, a fixed showcase time, lossless PNG
-at `compressionLevel: 1`.
+space/chance cards), `assets/branding/bot-pfp.png` (rasterized from the `assets/branding/bot-logo.svg`
+bot emblem), and `assets/previews/system-sheet.png` (1400×1000 — ramps, seals, levels, type
+specimen, materials, semantic inks, legend, contrast summary). Inputs are fixed: bundled OFL
+fonts, the SVG emblem, a seeded RNG, a fixed showcase time, lossless PNG at `compressionLevel: 1`.
 
 - Drift check: `npm run generate:assets && git diff --exit-code -- assets`.
 - `tests/design_tokens.test.ts` checks the committed preview inventory, the system sheet size
-  and the 512×512 avatar.
+  and the 512×512 avatar (rasterized from `bot-logo.svg` with transparent corners for the circular
+  crop). The bot emblem is the one theme-independent brand asset; the board and cards use the
+  Modern/Vintage palettes.
 - `assets/fonts` is the only asset directory read at runtime; the bot draws boards and cards
   dynamically and the previews are documentation snapshots.
 
