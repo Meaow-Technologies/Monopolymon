@@ -14,7 +14,10 @@ coverage
 .git-credentials
 data
 examples
-assets
+# Bundled OFL fonts are needed at runtime; other repo assets are not.
+assets/*
+!assets/fonts
+!assets/fonts/**
 tests
 scripts
 docs

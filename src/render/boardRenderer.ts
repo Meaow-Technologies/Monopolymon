@@ -1,24 +1,23 @@
 import { createCanvas, type Canvas, type SKRSContext2D } from "@napi-rs/canvas";
 import {
   BOARD_SPACES,
-  getActiveElapsedMinutes,
-  getRentTaxRate,
-  isSalaryActive,
+  getCurrentPlayer,
+  getSpace,
   type BoardSpace,
   type ChanceCardId,
   type GameState,
 } from "../engine/index.js";
-import { drawCompanySymbol } from "./companySymbols.js";
 import {
-  drawBranchIcon,
-  drawChanceCardGraphic,
-  drawCorporationIcon,
+  drawCorpGlyph,
+  drawBranchGlyph,
   drawDieFace,
   drawDotGrid,
+  drawOwnerSeal,
   drawParchmentGrain,
+  drawSirenIcon,
   drawPlayerToken,
+  drawSectorIcon,
   drawSpeedDieFace,
-  drawWrappedText,
   roundedRectPath,
 } from "./drawHelpers.js";
 import { ensureFontsRegistered } from "./fonts.js";
@@ -27,10 +26,28 @@ import {
   BOARD_MARGIN,
   CENTER_ORIGIN,
   CENTER_SIZE,
+  CORNER_CONTENT,
+  getCompanyTileLayout,
+  getSpecialTileLayout,
   getTileGeometry,
   getTokenAnchors,
+  getTokenDiameter,
   type TileGeometry,
 } from "./geometry.js";
+import {
+  BOARD_TYPE,
+  KEYLINE_INK,
+  KEYLINE_WHITE,
+  pickInk,
+  withAlpha,
+} from "./tokens.js";
+import {
+  boardCompanyName,
+  economyLine,
+  fitFontSize,
+  formatMoney,
+  mortgagePill,
+} from "./labels.js";
 import {
   drawSpotlightCompanyCardInto,
   SPOTLIGHT_CARD_HEIGHT,
@@ -44,35 +61,353 @@ import {
 import { encodePng, encodePngAsync } from "./png.js";
 import { getBoardTheme, type BoardTheme, type BoardThemeId, type PlayerTokenStyle } from "./themes.js";
 
-const SHORT_NAMES: Record<string, string> = {
-  "qatar-airways": "Qatar Air",
-  "turkish-airlines": "Turkish Air",
-  "aliexpress": "AliExpress",
-  "mastercard": "Mastercard",
-  "mcdonalds": "McDonald's",
-  "starbucks": "Starbucks",
-  "instagram": "Instagram",
-  "microsoft": "Microsoft",
-};
+// ---------------------------------------------------------------------------
+// Owner encoding
+// ---------------------------------------------------------------------------
 
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace("#", "");
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+interface OwnerInfo {
+  style: PlayerTokenStyle;
+  name: string;
+  /** Seat number 1..5 for the seal glyph. */
+  seat: number;
 }
+
+/** Draws the 10px owner-coloured edge with dual keyline along the tile's outer edge. */
+function drawOwnerEdge(
+  ctx: SKRSContext2D,
+  geom: TileGeometry,
+  owner: OwnerInfo,
+  theme: BoardTheme,
+): void {
+  const t = geom.rect;
+  const edge = BOARD_TYPE.ownerEdge;
+  ctx.save();
+  roundedRectPath(ctx, t.x, t.y, t.w, t.h, theme.tileRadius);
+  ctx.clip();
+
+  const layers: Array<{ inset: number; color: string }> = [
+    { inset: 0, color: KEYLINE_WHITE },
+    { inset: 2.5, color: KEYLINE_INK },
+    { inset: 4.5, color: owner.style.fill },
+  ];
+  for (const layer of layers) {
+    const width = edge + (4.5 - layer.inset);
+    ctx.fillStyle = layer.color;
+    if (geom.side === "top") {
+      ctx.fillRect(t.x, t.y + layer.inset, t.w, width);
+    } else if (geom.side === "bottom") {
+      ctx.fillRect(t.x, t.y + t.h - layer.inset - width, t.w, width);
+    } else if (geom.side === "left") {
+      ctx.fillRect(t.x + layer.inset, t.y, width, t.h);
+    } else if (geom.side === "right") {
+      ctx.fillRect(t.x + t.w - layer.inset - width, t.y, width, t.h);
+    }
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Company tiles
+// ---------------------------------------------------------------------------
+
+function drawBandContent(
+  ctx: SKRSContext2D,
+  space: Extract<BoardSpace, { kind: "company" }>,
+  geom: TileGeometry,
+  theme: BoardTheme,
+  level: number,
+  mortgaged: boolean,
+  roundsLeft: number | null,
+): void {
+  const band = geom.bandRect!;
+  const groupColor = theme.groups[space.group];
+  const ink = pickInk(groupColor);
+  const horizontal = band.w > band.h;
+
+  ctx.save();
+  roundedRectPath(ctx, band.x, band.y, band.w, band.h, theme.id === "modern" ? 4 : 0);
+  ctx.fillStyle = groupColor;
+  ctx.fill();
+  ctx.restore();
+
+  if (mortgaged) {
+    // Auto-ink mortgage pill replaces the band glyphs; name/price stay untouched.
+    const signal = theme.palette.signal;
+    const pillInk = pickInk(signal);
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    if (horizontal) {
+      roundedRectPath(ctx, band.x + 2, band.y + 2, band.w - 4, band.h - 4, theme.id === "modern" ? 10 : 3);
+      ctx.fillStyle = signal;
+      ctx.fill();
+      ctx.fillStyle = pillInk;
+      const label = "MORTGAGED";
+      // "MORTGAGED" stays at 27-28px (>= 7px at 420); the 28px "4r" badge carries rounds.
+      const size = fitFontSize(
+        (s) => {
+          ctx.font = `700 ${s}px ${theme.fonts.condensedBold}`;
+          return ctx.measureText(label).width;
+        },
+        band.w - 6,
+        BOARD_TYPE.mortgagePill,
+        BOARD_TYPE.mortgageLabelMin,
+      );
+      ctx.font = `700 ${size}px ${theme.fonts.condensedBold}`;
+      ctx.fillText(label, band.x + band.w / 2, band.y + band.h / 2 + 1);
+    } else {
+      roundedRectPath(ctx, band.x + 2, band.y + 4, band.w - 4, band.h - 8, theme.id === "modern" ? 10 : 3);
+      ctx.fillStyle = signal;
+      ctx.fill();
+      ctx.fillStyle = pillInk;
+      ctx.translate(band.x + band.w / 2, band.y + band.h / 2);
+      ctx.rotate(-Math.PI / 2);
+      const text = mortgagePill(roundsLeft);
+      const size = fitFontSize(
+        (s) => {
+          ctx.font = `700 ${s}px ${theme.fonts.condensedBold}`;
+          return ctx.measureText(text).width;
+        },
+        band.h - 18,
+        BOARD_TYPE.mortgagePill,
+        BOARD_TYPE.mortgageLabelMin,
+      );
+      ctx.font = `700 ${size}px ${theme.fonts.condensedBold}`;
+      ctx.fillText(text, 0, 1);
+    }
+    ctx.restore();
+    return;
+  }
+
+  ctx.save();
+  ctx.fillStyle = ink;
+  ctx.strokeStyle = ink;
+  ctx.textBaseline = "middle";
+
+  if (horizontal) {
+    if (level > 0) {
+      drawSectorIcon(ctx, space.group, band.x + 23, band.y + band.h / 2, BOARD_TYPE.bandGlyph, ink);
+      // Level numeral + glyph (Corporation uses the tower glyph).
+      ctx.font = `700 ${BOARD_TYPE.levelNumeral}px ${theme.fonts.monoBold}`;
+      ctx.textAlign = "right";
+      ctx.fillText(String(level), band.x + band.w - 34, band.y + band.h / 2 + 1);
+      if (level >= 5) {
+        drawCorpGlyph(ctx, band.x + band.w - 18, band.y + band.h / 2, BOARD_TYPE.levelGlyph, ink);
+      } else {
+        drawBranchGlyph(ctx, band.x + band.w - 18, band.y + band.h / 2, BOARD_TYPE.levelGlyph, ink);
+      }
+    } else {
+      drawSectorIcon(ctx, space.group, band.x + band.w / 2, band.y + band.h / 2, BOARD_TYPE.bandGlyph, ink);
+    }
+  } else {
+    if (level > 0) {
+      drawSectorIcon(ctx, space.group, band.x + band.w / 2, band.y + 28, BOARD_TYPE.bandGlyph, ink);
+      ctx.textAlign = "center";
+      ctx.font = `700 ${BOARD_TYPE.levelNumeral}px ${theme.fonts.monoBold}`;
+      ctx.fillText(String(level), band.x + band.w / 2, band.y + band.h - 50);
+      if (level >= 5) {
+        drawCorpGlyph(ctx, band.x + band.w / 2, band.y + band.h - 24, BOARD_TYPE.levelGlyph, ink);
+      } else {
+        drawBranchGlyph(ctx, band.x + band.w / 2, band.y + band.h - 24, BOARD_TYPE.levelGlyph, ink);
+      }
+    } else {
+      drawSectorIcon(ctx, space.group, band.x + band.w / 2, band.y + band.h / 2, BOARD_TYPE.bandGlyph, ink);
+    }
+  }
+  ctx.restore();
+}
+
+function drawCompanyTile(
+  ctx: SKRSContext2D,
+  space: Extract<BoardSpace, { kind: "company" }>,
+  geom: TileGeometry,
+  theme: BoardTheme,
+  state: GameState | undefined,
+  owner: OwnerInfo | undefined,
+  tokenCount: number,
+): void {
+  const t = geom.rect;
+  const prop = state?.properties[space.position];
+  const level = prop?.buildingLevel ?? 0;
+  const isVertical = geom.side === "top" || geom.side === "bottom";
+
+  // Base tile surface (no owner wash, no tile emblems).
+  ctx.save();
+  roundedRectPath(ctx, t.x, t.y, t.w, t.h, theme.tileRadius);
+  ctx.fillStyle = space.position % 2 === 0 ? theme.palette.tileBg : theme.palette.tileBgAlt;
+  ctx.fill();
+  ctx.lineWidth = theme.doubleRules ? 2.2 : 1.5;
+  ctx.strokeStyle = theme.palette.tileBorder;
+  ctx.stroke();
+  ctx.restore();
+
+  drawBandContent(ctx, space, geom, theme, level, prop?.mortgaged === true, prop?.mortgageRoundsLeft ?? null);
+
+  const layout = getCompanyTileLayout(geom, Math.max(1, tokenCount));
+  const label = boardCompanyName(space);
+
+  // Company name — Barlow Condensed Bold, one fitted line (aliases cover the two long top-row names).
+  ctx.save();
+  ctx.fillStyle = theme.palette.textPrimary;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const nameSize = fitFontSize(
+    (s) => {
+      ctx.font = `700 ${s}px ${theme.fonts.condensedBold}`;
+      return ctx.measureText(label).width;
+    },
+    layout.name.maxWidth,
+    BOARD_TYPE.nameMax,
+    BOARD_TYPE.nameMin,
+  );
+  ctx.font = `700 ${nameSize}px ${theme.fonts.condensedBold}`;
+  ctx.fillText(label, layout.name.cx, layout.name.cy + 1);
+  ctx.restore();
+
+  // Price pill 112x38, 28px mono.
+  ctx.save();
+  roundedRectPath(
+    ctx,
+    layout.price.x,
+    layout.price.y,
+    layout.price.w,
+    layout.price.h,
+    theme.id === "modern" ? layout.price.h / 2 : 4,
+  );
+  ctx.fillStyle = theme.palette.priceBg;
+  ctx.fill();
+  ctx.fillStyle = theme.palette.priceText;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `700 ${BOARD_TYPE.price}px ${theme.fonts.monoBold}`;
+  ctx.fillText(formatMoney(space.price), layout.price.x + layout.price.w / 2, layout.price.y + layout.price.h / 2 + 1);
+  ctx.restore();
+
+  if (owner) {
+    drawOwnerEdge(ctx, geom, owner, theme);
+    drawOwnerSeal(
+      ctx,
+      layout.seal.cx,
+      layout.seal.cy,
+      layout.seal.r,
+      { shape: owner.style.shape, fill: owner.style.fill, ink: owner.style.accent },
+      String(owner.seat),
+    );
+  }
+
+  // Mortgage rounds badge at the outer-right corner of top/bottom tiles (the band pill
+  // carries the single word MORTGAGED; side tiles show "MORTGAGED · 4r" in their band).
+  if (prop?.mortgaged && prop.mortgageRoundsLeft !== null && isVertical) {
+    const signal = theme.palette.signal;
+    const badgeInk = pickInk(signal);
+    const bw = 46;
+    const bh = 34;
+    const bx = t.x + t.w - bw - 4;
+    const by = layout.seal.cy - bh / 2;
+    ctx.save();
+    roundedRectPath(ctx, bx, by, bw, bh, theme.id === "modern" ? 10 : 3);
+    ctx.fillStyle = signal;
+    ctx.fill();
+    ctx.fillStyle = badgeInk;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `700 ${BOARD_TYPE.mortgageBadge}px ${theme.fonts.condensedBold}`;
+    ctx.fillText(`${prop.mortgageRoundsLeft}r`, bx + bw / 2, by + bh / 2 + 1);
+    ctx.restore();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Chance / Tax tiles
+// ---------------------------------------------------------------------------
+
+function drawSpecialTile(
+  ctx: SKRSContext2D,
+  space: Exclude<BoardSpace, { kind: "company" } | { kind: "go" | "jail" | "casino" | "go_to_jail" }>,
+  geom: TileGeometry,
+  theme: BoardTheme,
+  tokenCount: number,
+): void {
+  const t = geom.rect;
+  const layout = getSpecialTileLayout(geom, Math.max(0, tokenCount));
+
+  ctx.save();
+  roundedRectPath(ctx, t.x, t.y, t.w, t.h, theme.tileRadius);
+  ctx.fillStyle = space.position % 2 === 0 ? theme.palette.tileBg : theme.palette.tileBgAlt;
+  ctx.fill();
+  ctx.lineWidth = theme.doubleRules ? 2.2 : 1.5;
+  ctx.strokeStyle = theme.palette.tileBorder;
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  if (space.kind === "chance") {
+    roundedRectPath(ctx, t.x + 6, t.y + 6, t.w - 12, t.h - 12, theme.id === "modern" ? 8 : 0);
+    ctx.fillStyle = theme.palette.chanceBg;
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(theme.palette.chanceColor, 0.55);
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = theme.palette.chanceColor;
+    ctx.font = `900 ${BOARD_TYPE.chanceMark}px ${theme.fonts.displayBlack}`;
+    ctx.fillText("?", layout.mark.cx, layout.mark.cy + 2);
+
+    ctx.fillStyle = theme.palette.textPrimary;
+    ctx.font = `700 ${BOARD_TYPE.chanceLabel}px ${theme.fonts.condensedBold}`;
+    ctx.fillText("CHANCE", layout.label.cx, layout.label.cy + 1);
+  } else {
+    // Tax tile: TAX 36 / name 27 / amount 30 (never below the 7px@420 floor).
+    ctx.fillStyle = theme.palette.taxColor;
+    ctx.font = `900 ${BOARD_TYPE.taxHero}px ${theme.fonts.displayBlack}`;
+    ctx.fillText("TAX", layout.mark.cx, layout.mark.cy + 1);
+
+    ctx.fillStyle = theme.palette.textPrimary;
+    const nameSize = fitFontSize(
+      (s) => {
+        ctx.font = `700 ${s}px ${theme.fonts.condensedBold}`;
+        return ctx.measureText(space.name).width;
+      },
+      layout.label.box.w,
+      BOARD_TYPE.taxName,
+      BOARD_TYPE.taxName,
+    );
+    ctx.font = `700 ${nameSize}px ${theme.fonts.condensedBold}`;
+    ctx.fillText(space.name, layout.label.cx, layout.label.cy + 1);
+
+    ctx.fillStyle = theme.palette.taxColor;
+    const amount = formatMoney(space.amount);
+    const amountBox = layout.amount!;
+    const amountSize = fitFontSize(
+      (s) => {
+        ctx.font = `700 ${s}px ${theme.fonts.monoBold}`;
+        return ctx.measureText(amount).width;
+      },
+      amountBox.box.w,
+      BOARD_TYPE.taxAmount,
+      BOARD_TYPE.taxName,
+    );
+    ctx.font = `700 ${amountSize}px ${theme.fonts.monoBold}`;
+    ctx.fillText(amount, amountBox.cx, amountBox.cy + 1);
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Corner tiles
+// ---------------------------------------------------------------------------
 
 function drawCornerTile(
   ctx: SKRSContext2D,
   space: BoardSpace,
   geom: TileGeometry,
   theme: BoardTheme,
-  state?: GameState,
 ): void {
   const { x, y, w, h } = geom.rect;
   const cx = x + w / 2;
-  const cy = y + h / 2;
 
   ctx.save();
   ctx.fillStyle = theme.palette.cornerBg;
@@ -81,7 +416,6 @@ function drawCornerTile(
   ctx.lineWidth = theme.doubleRules ? 3 : 2;
   ctx.strokeStyle = theme.palette.tileBorder;
   ctx.stroke();
-
   if (theme.doubleRules) {
     ctx.strokeStyle = theme.palette.innerFrameBorder;
     ctx.lineWidth = 1.5;
@@ -90,62 +424,65 @@ function drawCornerTile(
 
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+  const C = CORNER_CONTENT;
 
   if (space.kind === "go") {
     ctx.fillStyle = theme.palette.goColor;
-    ctx.font = `900 62px ${theme.fonts.display}`;
-    ctx.fillText("GO", cx, cy - 26);
+    ctx.font = `900 ${BOARD_TYPE.goHero}px ${theme.fonts.displayBlack}`;
+    ctx.fillText("GO", cx, y + C.go.heroCy + 2);
 
+    // Left-pointing arrow beneath the hero.
+    const ay = y + C.go.arrowY;
     ctx.strokeStyle = theme.palette.goColor;
     ctx.lineWidth = 7;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
-    ctx.moveTo(cx + 50, cy + 26);
-    ctx.lineTo(cx - 50, cy + 26);
-    ctx.lineTo(cx - 28, cy + 10);
-    ctx.moveTo(cx - 50, cy + 26);
-    ctx.lineTo(cx - 28, cy + 42);
+    ctx.moveTo(cx + C.go.arrowHalfWidth, ay);
+    ctx.lineTo(cx - C.go.arrowHalfWidth, ay);
+    ctx.lineTo(cx - C.go.arrowHalfWidth + 26, ay - 17);
+    ctx.moveTo(cx - C.go.arrowHalfWidth, ay);
+    ctx.lineTo(cx - C.go.arrowHalfWidth + 26, ay + 17);
     ctx.stroke();
 
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 18px ${theme.fonts.sans}`;
-    ctx.fillText("+$2K · +$1K LAND", cx, cy + 70);
+    ctx.fillStyle = theme.palette.textPrimary;
+    ctx.font = `700 ${BOARD_TYPE.goSubline}px ${theme.fonts.condensedBold}`;
+    ctx.fillText("COLLECT $2,000", cx, y + C.go.sublineCy + 1);
   } else if (space.kind === "jail") {
-    const cellSize = 122;
-    const cellX = x + w - cellSize - 12;
-    const cellY = y + 12;
-    ctx.fillStyle = theme.id === "modern" ? "rgba(251, 146, 60, 0.22)" : "#D4B895";
-    ctx.strokeStyle = theme.palette.jailColor;
-    ctx.lineWidth = 3.5;
-    roundedRectPath(ctx, cellX, cellY, cellSize, cellSize, theme.tileRadius);
+    const bars = C.jail.bars;
+    const bx = x + bars.x;
+    const by = y + bars.y;
+    ctx.fillStyle = withAlpha(theme.palette.jailColor, 0.18);
+    roundedRectPath(ctx, bx, by, bars.w, bars.h, theme.id === "modern" ? 10 : 3);
     ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = theme.palette.jailColor;
     ctx.stroke();
-
-    ctx.strokeStyle = theme.id === "modern" ? "#FDBA74" : "#3A2C21";
     ctx.lineWidth = 4;
-    for (let i = 1; i <= 4; i++) {
-      const bx = cellX + (cellSize / 5) * i;
+    for (let i = 1; i <= 3; i++) {
+      const lx = bx + (bars.w / 4) * i;
       ctx.beginPath();
-      ctx.moveTo(bx, cellY + 5);
-      ctx.lineTo(bx, cellY + cellSize - 5);
+      ctx.moveTo(lx, by + 5);
+      ctx.lineTo(lx, by + bars.h - 5);
       ctx.stroke();
     }
+    ctx.beginPath();
+    ctx.moveTo(bx + 5, by + bars.h / 2);
+    ctx.lineTo(bx + bars.w - 5, by + bars.h / 2);
+    ctx.stroke();
 
-    roundedRectPath(ctx, cellX + 10, cellY + cellSize / 2 - 17, cellSize - 20, 34, theme.id === "modern" ? 8 : 3);
-    ctx.fillStyle = theme.id === "modern" ? "rgba(15, 23, 42, 0.92)" : "rgba(243, 236, 217, 0.94)";
-    ctx.fill();
-    ctx.fillStyle = theme.palette.jailColor;
-    ctx.font = `900 20px ${theme.fonts.display}`;
-    ctx.fillText("IN JAIL", cellX + cellSize / 2, cellY + cellSize / 2 + 1);
+    ctx.fillStyle = theme.palette.textPrimary;
+    ctx.font = `900 ${BOARD_TYPE.jailHero}px ${theme.fonts.displayBlack}`;
+    ctx.fillText("JAIL", cx, y + C.jail.jailCy + 2);
 
     ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 18px ${theme.fonts.sans}`;
-    ctx.fillText("JUST VISITING", cx, y + h - 32);
+    ctx.font = `700 ${BOARD_TYPE.jailSubline}px ${theme.fonts.condensedBold}`;
+    ctx.fillText("JUST VISITING", cx, y + C.jail.sublineCy + 1);
   } else if (space.kind === "casino") {
+    const ccy = y + C.casino.circleCy;
     ctx.beginPath();
-    ctx.arc(cx, cy - 26, 52, 0, Math.PI * 2);
-    ctx.fillStyle = theme.id === "modern" ? "rgba(192, 132, 252, 0.24)" : "rgba(107, 33, 168, 0.16)";
+    ctx.arc(cx, ccy, C.casino.circleR, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(theme.palette.casinoColor, 0.16);
     ctx.fill();
     ctx.lineWidth = 6;
     ctx.strokeStyle = theme.palette.casinoColor;
@@ -154,253 +491,73 @@ function drawCornerTile(
     ctx.setLineDash([]);
 
     ctx.fillStyle = theme.palette.casinoColor;
-    ctx.font = `900 30px ${theme.fonts.display}`;
-    ctx.fillText("777", cx, cy - 26);
+    ctx.font = `900 ${BOARD_TYPE.casinoHero}px ${theme.fonts.displayBlack}`;
+    ctx.fillText("777", cx, ccy + 2);
 
     ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 28px ${theme.fonts.display}`;
-    ctx.fillText("CASINO", cx, cy + 48);
-
-    const potText =
-      state && state.casinoJackpot > 0
-        ? `POT $${state.casinoJackpot.toLocaleString()}`
-        : "$1K · 1-3#";
-    ctx.fillStyle = theme.palette.casinoColor;
-    ctx.font = `bold 18px ${theme.fonts.mono}`;
-    ctx.fillText(potText, cx, cy + 78);
+    ctx.font = `900 ${BOARD_TYPE.casinoLabel}px ${theme.fonts.displayBlack}`;
+    ctx.fillText("CASINO", cx, y + C.casino.labelCy + 1);
   } else if (space.kind === "go_to_jail") {
-    ctx.beginPath();
-    ctx.arc(cx, cy - 24, 48, 0, Math.PI * 2);
-    ctx.fillStyle = theme.id === "modern" ? "rgba(251, 113, 133, 0.24)" : "rgba(153, 27, 27, 0.18)";
-    ctx.fill();
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = theme.palette.taxColor;
-    ctx.stroke();
-
-    ctx.fillStyle = theme.palette.taxColor;
-    ctx.font = `900 44px ${theme.fonts.display}`;
-    ctx.fillText("!", cx, cy - 22);
+    const icy = y + C.goToJail.iconCy;
+    // Siren / alarm beacon icon (replaces the old "!" alert ring).
+    drawSirenIcon(ctx, cx, icy, C.goToJail.iconSize, theme.palette.jailColor);
 
     ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 26px ${theme.fonts.display}`;
-    ctx.fillText("GO TO", cx, cy + 44);
-    ctx.fillText("JAIL", cx, cy + 72);
+    ctx.font = `900 ${BOARD_TYPE.goToJailHero}px ${theme.fonts.displayBlack}`;
+    ctx.fillText("GO TO", cx, y + C.goToJail.line1Cy + 1);
+    ctx.fillText("JAIL", cx, y + C.goToJail.line2Cy + 1);
   }
 
   ctx.restore();
 }
 
-function drawRegularTile(
+// ---------------------------------------------------------------------------
+// Center court
+// ---------------------------------------------------------------------------
+
+function drawBrandPlate(
   ctx: SKRSContext2D,
-  space: BoardSpace,
-  geom: TileGeometry,
   theme: BoardTheme,
-  state?: GameState,
-  ownerInfo?: { style: PlayerTokenStyle; name: string },
+  cx: number,
+  cy: number,
+  options: { live: boolean },
 ): void {
-  const { x, y, w, h } = geom.rect;
-  const b = geom.bodyRect;
-  const cx = b.x + b.w / 2;
-  const isSide = geom.side === "left" || geom.side === "right";
+  const p = theme.palette;
+  const wordmark = options.live ? BOARD_TYPE.wordmarkLive : BOARD_TYPE.wordmarkBlank;
+  const plateW = options.live ? 640 : 760;
+  const plateH = options.live ? 128 : 166;
 
   ctx.save();
-  roundedRectPath(ctx, x, y, w, h, theme.tileRadius);
-  ctx.fillStyle = space.position % 2 === 0 ? theme.palette.tileBg : theme.palette.tileBgAlt;
+  ctx.translate(cx, cy);
+  ctx.rotate(theme.id === "vintage" ? -0.09 : -0.05);
+  ctx.shadowColor = p.shadowColor;
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 9;
+
+  roundedRectPath(ctx, -plateW / 2, -plateH / 2, plateW, plateH, theme.id === "modern" ? 18 : 5);
+  ctx.fillStyle = p.bannerBg;
   ctx.fill();
-
-  // Rich translucent owner color wash over the ENTIRE tile when owned!
-  if (ownerInfo) {
-    roundedRectPath(ctx, x, y, w, h, theme.tileRadius);
-    ctx.fillStyle = hexToRgba(ownerInfo.style.fill, theme.id === "modern" ? 0.24 : 0.20);
-    ctx.fill();
-  }
-
-  ctx.lineWidth = theme.doubleRules ? 2.2 : 1.5;
-  ctx.strokeStyle = theme.palette.tileBorder;
+  ctx.shadowColor = "transparent";
+  ctx.lineWidth = theme.doubleRules ? 7 : 4;
+  ctx.strokeStyle = p.bannerBorder;
   ctx.stroke();
 
-  if (space.kind === "chance") {
-    roundedRectPath(ctx, x + 7, y + 7, w - 14, h - 14, theme.tileRadius);
-    ctx.fillStyle = theme.palette.chanceBg;
-    ctx.fill();
-
-    ctx.fillStyle = theme.palette.chanceColor;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font = `900 ${isSide ? 58 : 66}px ${theme.fonts.display}`;
-    ctx.fillText("?", x + w / 2, y + h / 2 - 14);
-
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `bold 17px ${theme.fonts.display}`;
-    ctx.fillText("CHANCE", x + w / 2, y + h / 2 + 34);
-    ctx.restore();
-    return;
-  }
-
-  if (space.kind === "tax") {
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = theme.palette.taxColor;
-    ctx.font = `900 28px ${theme.fonts.display}`;
-    ctx.fillText("TAX", x + w / 2, y + h / 2 - 34);
-
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `bold 17px ${theme.fonts.sans}`;
-    drawWrappedText(ctx, space.name, x + w / 2, y + h / 2 + 2, w - 14, 19);
-
-    ctx.fillStyle = theme.palette.taxColor;
-    ctx.font = `900 21px ${theme.fonts.mono}`;
-    ctx.fillText(`$${space.amount.toLocaleString()}`, x + w / 2, y + h / 2 + 40);
-    ctx.restore();
-    return;
-  }
-
-  if (space.kind !== "company") {
-    ctx.restore();
-    return;
-  }
-
-  const groupColor = theme.groups[space.group];
-  const band = geom.bandRect!;
-  const prop = state?.properties[space.position];
-
-  // Thick vivid inward-facing color band
-  ctx.save();
-  roundedRectPath(ctx, band.x, band.y, band.w, band.h, theme.id === "modern" ? 4 : 0);
-  ctx.fillStyle = groupColor;
-  ctx.fill();
-  if (theme.id === "modern") {
-    ctx.fillStyle = "rgba(255,255,255,0.20)";
-    ctx.fillRect(band.x, band.y, band.w, Math.min(10, band.h * 0.28));
-  }
-  ctx.lineWidth = theme.doubleRules ? 2 : 1.2;
-  ctx.strokeStyle = theme.palette.tileBorder;
-  ctx.stroke();
-  ctx.restore();
-
-  // Buildings on the color band (1-4 branches or 5 = Corporation)
-  if (prop && prop.buildingLevel > 0) {
-    const isHorizBand = band.w > band.h;
-    if (prop.buildingLevel === 5) {
-      drawCorporationIcon(ctx, band.x + band.w / 2, band.y + band.h / 2, 32, theme);
-    } else {
-      const count = prop.buildingLevel;
-      const step = isHorizBand
-        ? Math.min(28, (band.w - 14) / count)
-        : Math.min(28, (band.h - 14) / count);
-      for (let i = 0; i < count; i++) {
-        const offset = (i - (count - 1) / 2) * step;
-        const bx = isHorizBand ? band.x + band.w / 2 + offset : band.x + band.w / 2;
-        const by = isHorizBand ? band.y + band.h / 2 : band.y + band.h / 2 + offset;
-        drawBranchIcon(ctx, bx, by, 23, theme);
-      }
-    }
-  } else {
-    // Crisp bespoke company symbol inside the band!
-    drawCompanySymbol(ctx, space.id, space.group, band.x + band.w / 2, band.y + band.h / 2, 24, "#FFFFFF");
-  }
-
-  // Prominent thick owner border & initial badge
-  if (ownerInfo) {
-    ctx.save();
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = ownerInfo.style.fill;
-    roundedRectPath(ctx, x + 3, y + 3, w - 6, h - 6, Math.max(0, theme.tileRadius - 1));
+  if (theme.doubleRules) {
+    roundedRectPath(ctx, -plateW / 2 + 11, -plateH / 2 + 11, plateW - 22, plateH - 22, 2);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = withAlpha(p.bannerText, 0.85);
     ctx.stroke();
-
-    const badgeR = 13;
-    const badgeX = isSide
-      ? geom.side === "left"
-        ? x + badgeR + 6
-        : x + w - badgeR - 6
-      : x + badgeR + 7;
-    const badgeY =
-      geom.side === "top"
-        ? y + badgeR + 6
-        : isSide
-          ? y + h - badgeR - 6
-          : b.y + badgeR + 6;
-    ctx.beginPath();
-    ctx.arc(badgeX, badgeY, badgeR, 0, Math.PI * 2);
-    ctx.fillStyle = ownerInfo.style.fill;
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = ownerInfo.style.stroke;
-    ctx.stroke();
-    ctx.fillStyle = theme.id === "modern" ? "#0F172A" : "#FFF8EC";
-    ctx.font = `900 13px ${theme.fonts.display}`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(ownerInfo.name.charAt(0).toUpperCase(), badgeX, badgeY + 0.5);
-    ctx.restore();
   }
 
-  // Company symbol badge inside body for instant brand recognition (when small upright icon fits)
-  const label = SHORT_NAMES[space.id] ?? space.name;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+  ctx.fillStyle = p.bannerText;
+  ctx.font = `900 ${wordmark}px ${theme.fonts.displayBlack}`;
+  ctx.fillText("MONOPOLYMON", 0, options.live ? -10 : -12);
 
-  if (!isSide) {
-    // Top/bottom tiles: emblem top, crisp name below, open middle lane for tokens, price pill at bottom
-    drawCompanySymbol(
-      ctx,
-      space.id,
-      space.group,
-      cx,
-      b.y + 26,
-      26,
-      theme.id === "modern" ? "#F1F5F9" : theme.palette.textPrimary,
-    );
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 17px ${theme.fonts.sans}`;
-    drawWrappedText(ctx, label, cx, b.y + 58, b.w - 10, 18);
-  } else {
-    // Left/right tiles: bold name near top, spacious middle for tokens, big price at bottom!
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 19px ${theme.fonts.sans}`;
-    drawWrappedText(ctx, label, cx, b.y + 29, b.w - 12, 20);
-  }
-
-  // High-contrast Price pill
-  const priceText = `$${space.price.toLocaleString()}`;
-  const pillW = 86;
-  const pillH = 28;
-  const pillX = cx - pillW / 2;
-  const pillY = b.y + b.h - 33;
-  roundedRectPath(ctx, pillX, pillY, pillW, pillH, theme.id === "modern" ? 14 : 3);
-  ctx.fillStyle = theme.palette.priceBg;
-  ctx.fill();
-  ctx.fillStyle = theme.palette.priceText;
-  ctx.font = `900 17px ${theme.fonts.mono}`;
-  ctx.fillText(priceText, cx, pillY + pillH / 2 + 0.5);
-
-  // Mortgaged overlay + bold rounds countdown badge
-  if (prop?.mortgaged) {
-    ctx.save();
-    roundedRectPath(ctx, x + 2, y + 2, w - 4, h - 4, theme.tileRadius);
-    ctx.fillStyle = theme.palette.mortgageOverlay;
-    ctx.fill();
-
-    ctx.strokeStyle = "rgba(252, 211, 77, 0.5)";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(x + 10, y + h - 10);
-    ctx.lineTo(x + w - 10, y + 10);
-    ctx.stroke();
-
-    const mLabel = prop.mortgageRoundsLeft !== null ? `M:${prop.mortgageRoundsLeft}r` : "MORT";
-    roundedRectPath(ctx, cx - 36, b.y + b.h / 2 - 15, 72, 30, 5);
-    ctx.fillStyle = "#0F172A";
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = theme.palette.mortgageText;
-    ctx.stroke();
-    ctx.fillStyle = theme.palette.mortgageText;
-    ctx.font = `900 16px ${theme.fonts.mono}`;
-    ctx.fillText(mLabel, cx, b.y + b.h / 2 + 1);
-    ctx.restore();
-  }
-
+  ctx.fillStyle = p.bannerSubtext;
+  ctx.font = `700 ${options.live ? 19 : 21}px ${theme.fonts.sansBold}`;
+  ctx.fillText("REAL COMPANIES · GLOBAL INDUSTRIES", 0, options.live ? 36 : 44);
   ctx.restore();
 }
 
@@ -415,21 +572,22 @@ function drawCenterCourt(
   const s = CENTER_SIZE;
   const cx = x + s / 2;
   const cy = y + s / 2;
+  const p = theme.palette;
 
   ctx.save();
   const grad = ctx.createLinearGradient(x, y, x + s, y + s);
-  grad.addColorStop(0, theme.palette.centerBgTop);
-  grad.addColorStop(1, theme.palette.centerBgBottom);
+  grad.addColorStop(0, p.centerBgTop);
+  grad.addColorStop(1, p.centerBgBottom);
   ctx.fillStyle = grad;
   ctx.fillRect(x, y, s, s);
 
   if (theme.useGrain) {
-    drawParchmentGrain(ctx, x, y, s, s, 42, 3000);
+    drawParchmentGrain(ctx, x, y, s, s, theme, 42, 1800);
   } else {
-    drawDotGrid(ctx, x, y, s, s, theme.palette.centerPattern, 40);
+    drawDotGrid(ctx, x, y, s, s, p.centerPattern, 40);
   }
 
-  ctx.strokeStyle = theme.palette.innerFrameBorder;
+  ctx.strokeStyle = p.innerFrameBorder;
   ctx.lineWidth = theme.doubleRules ? 5 : 2.5;
   ctx.strokeRect(x + 14, y + 14, s - 28, s - 28);
   if (theme.doubleRules) {
@@ -437,135 +595,108 @@ function drawCenterCourt(
     ctx.strokeRect(x + 26, y + 26, s - 52, s - 52);
   }
 
-  // Minimalist diagonal Chance card graphic
-  ctx.save();
-  ctx.translate(x + 152, y + s - 160);
-  ctx.rotate(-0.18);
-  drawChanceCardGraphic(ctx, -64, -84, 128, 168, theme, "CHANCE", "?");
-  ctx.restore();
-
-  // Giant, crisp MONOPOLYMON centerpiece banner
-  ctx.save();
-  ctx.translate(cx, state ? cy - 115 : cy);
-  ctx.rotate(theme.id === "vintage" ? -0.09 : -0.05);
-  ctx.shadowColor = theme.palette.shadowColor;
-  ctx.shadowBlur = 24;
-  ctx.shadowOffsetY = 10;
-
-  const bw = 760;
-  const bh = 166;
-  roundedRectPath(ctx, -bw / 2, -bh / 2, bw, bh, theme.id === "modern" ? 22 : 5);
-  ctx.fillStyle = theme.palette.bannerBg;
-  ctx.fill();
-  ctx.shadowColor = "transparent";
-  ctx.lineWidth = theme.doubleRules ? 7 : 5;
-  ctx.strokeStyle = theme.palette.bannerBorder;
-  ctx.stroke();
-
-  if (theme.doubleRules) {
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = "#FFF8EC";
-    ctx.strokeRect(-bw / 2 + 12, -bh / 2 + 12, bw - 24, bh - 24);
-  }
-
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = theme.palette.bannerText;
-  ctx.font = `900 78px ${theme.fonts.display}`;
-  ctx.fillText("MONOPOLYMON", 0, -10);
-
-  ctx.fillStyle = theme.palette.bannerSubtext;
-  ctx.font = `bold 20px ${theme.fonts.display}`;
-  ctx.fillText("REAL COMPANIES · GLOBAL INDUSTRIES", 0, 48);
-  ctx.restore();
-
   if (!state) {
+    drawBrandPlate(ctx, theme, cx, cy, { live: false });
     ctx.textAlign = "center";
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 24px ${theme.fonts.display}`;
-    ctx.fillText(`${theme.displayName.toUpperCase()} EDITION`, cx, cy + 145);
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = p.textSecondary;
+    ctx.font = `700 ${BOARD_TYPE.economy + 2}px ${theme.fonts.sansBold}`;
+    ctx.fillText(`${theme.displayName.toUpperCase()} EDITION`, cx, cy + 168);
     ctx.restore();
     return;
   }
 
-  // Clean minimalistic HUD (players live in Embed 1, so the board stays HUGE & uncluttered!)
-  // Live renders default to the current time so the HUD never shows a stale
-  // salary/tax state from when the turn began; tests pass an explicit nowMs.
-  const refNow = nowMs ?? Date.now();
-  const elapsedMin = getActiveElapsedMinutes(state, refNow);
-  const salaryOn = isSalaryActive(state, refNow);
-  const taxPct = Math.round(getRentTaxRate(state.rules, elapsedMin) * 100);
-
-  // Top center status pill
-  roundedRectPath(ctx, cx - 340, y + 64, 680, 74, theme.id === "modern" ? 37 : 4);
-  ctx.fillStyle = theme.palette.hudBg;
-  ctx.fill();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = theme.palette.hudBorder;
-  ctx.stroke();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = theme.palette.centerAccent;
-  ctx.font = `900 28px ${theme.fonts.display}`;
-  ctx.fillText(
-    `${state.rules.mode.toUpperCase()}  ·  ROUND ${state.round}`,
-    cx,
-    y + 101,
-  );
 
-  // Giant live Dice display
+  // Mode + round.
+  ctx.fillStyle = p.centerAccent;
+  ctx.font = `700 ${BOARD_TYPE.modeRound}px ${theme.fonts.sansBold}`;
+  ctx.fillText(`${state.rules.mode.toUpperCase()}  ·  ROUND ${state.round}`, cx, y + 84);
+
+  // Current player token + name.
+  const current = getCurrentPlayer(state);
+  const currentToken = theme.tokens[state.currentPlayerIndex % theme.tokens.length]!;
+  const turnText = `${current.name.toUpperCase()}'S TURN`;
+  const turnGap = 16;
+  const tokenR = 22;
+  ctx.font = `700 ${BOARD_TYPE.turn}px ${theme.fonts.display}`;
+  const measuredTurn = ctx.measureText(turnText).width;
+  const turnSize = fitFontSize(
+    (size) => {
+      ctx.font = `700 ${size}px ${theme.fonts.display}`;
+      return ctx.measureText(turnText).width;
+    },
+    s - 160 - tokenR * 2 - turnGap,
+    BOARD_TYPE.turn,
+    BOARD_TYPE.turnMin,
+  );
+  ctx.font = `700 ${turnSize}px ${theme.fonts.display}`;
+  const turnW = Math.min(measuredTurn, s - 160 - tokenR * 2 - turnGap);
+  const startX = cx - (tokenR * 2 + turnGap + turnW) / 2;
+  drawPlayerToken(ctx, startX + tokenR, y + 148, tokenR, currentToken, false);
+  ctx.fillStyle = p.textPrimary;
+  ctx.textAlign = "left";
+  ctx.fillText(turnText, startX + tokenR * 2 + turnGap, y + 148 + 1);
+  ctx.textAlign = "center";
+
+  // Brand plate.
+  drawBrandPlate(ctx, theme, cx, y + 372, { live: true });
+
+  // Dice + roll total.
+  const diceSize = 112;
+  const diceGap = 26;
+  const diceTop = y + 492;
   if (state.lastRoll) {
-    const diceSize = 112;
-    const gap = 26;
     const count = state.lastRoll.speedDie ? 3 : 2;
-    const totalW = count * diceSize + (count - 1) * gap;
-    const startX = cx - totalW / 2;
-    const dy = cy + 36;
-    drawDieFace(ctx, startX, dy, diceSize, state.lastRoll.die1, theme);
-    drawDieFace(ctx, startX + diceSize + gap, dy, diceSize, state.lastRoll.die2, theme);
+    const totalW = count * diceSize + (count - 1) * diceGap;
+    const startDiceX = cx - totalW / 2;
+    drawDieFace(ctx, startDiceX, diceTop, diceSize, state.lastRoll.die1, theme);
+    drawDieFace(ctx, startDiceX + diceSize + diceGap, diceTop, diceSize, state.lastRoll.die2, theme);
     if (state.lastRoll.speedDie) {
-      drawSpeedDieFace(ctx, startX + 2 * (diceSize + gap), dy, diceSize, state.lastRoll.speedDie, theme);
+      drawSpeedDieFace(ctx, startDiceX + 2 * (diceSize + diceGap), diceTop, diceSize, state.lastRoll.speedDie, theme);
     }
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 26px ${theme.fonts.mono}`;
-    ctx.fillText(
-      state.lastRoll.isTriple
-        ? "TRIPLE!"
-        : state.lastRoll.isDoubles
-          ? `DOUBLES · ${state.lastRoll.total}`
-          : `ROLLED ${state.lastRoll.total}`,
-      cx,
-      dy + diceSize + 36,
-    );
+
+    const label = state.lastRoll.isTriple
+      ? "TRIPLE!"
+      : state.lastRoll.isDoubles
+        ? "DOUBLES"
+        : "ROLLED";
+    const value = String(state.lastRoll.total);
+    const labelSize = BOARD_TYPE.rollLabel;
+    const valueSize = BOARD_TYPE.rollTotal;
+    ctx.font = `700 ${labelSize}px ${theme.fonts.sansBold}`;
+    const labelW = ctx.measureText(label).width;
+    ctx.font = `700 ${valueSize}px ${theme.fonts.monoBold}`;
+    const valueW = ctx.measureText(value).width;
+    const gap = 14;
+    const rollY = diceTop + diceSize + 46;
+    const rollStart = cx - (labelW + gap + valueW) / 2;
+    ctx.textAlign = "left";
+    ctx.fillStyle = state.lastRoll.isTriple || state.lastRoll.isDoubles ? p.centerAccent : p.textSecondary;
+    ctx.font = `700 ${labelSize}px ${theme.fonts.sansBold}`;
+    ctx.fillText(label, rollStart, rollY);
+    ctx.fillStyle = p.textPrimary;
+    ctx.font = `700 ${valueSize}px ${theme.fonts.monoBold}`;
+    ctx.fillText(value, rollStart + labelW + gap, rollY - 4);
+    ctx.textAlign = "center";
+  } else {
+    ctx.fillStyle = p.centerAccent;
+    ctx.font = `700 36px ${theme.fonts.display}`;
+    ctx.fillText("ROLL TO START", cx, diceTop + 56);
   }
 
-  // Bottom Economy & Jackpot cards (balanced beside Chance deck)
-  const cardW = 285;
-  const cardH = 92;
-  const bottomY = y + s - 156;
-  const stats = [
-    { label: "SALARY / TAX", value: `${salaryOn ? "ON" : "OFF"} · ${taxPct}%`, color: theme.palette.centerAccent },
-    { label: "CASINO JACKPOT", value: `$${state.casinoJackpot.toLocaleString()}`, color: theme.palette.casinoColor },
-  ];
-  stats.forEach((st, i) => {
-    const sx = cx + (i === 0 ? -cardW - 14 : 14) + 28;
-    roundedRectPath(ctx, sx, bottomY, cardW, cardH, theme.id === "modern" ? 16 : 4);
-    ctx.fillStyle = theme.palette.hudBg;
-    ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = st.color;
-    ctx.stroke();
-    ctx.textAlign = "center";
-    ctx.fillStyle = st.color;
-    ctx.font = `bold 16px ${theme.fonts.display}`;
-    ctx.fillText(st.label, sx + cardW / 2, bottomY + 30);
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 30px ${theme.fonts.mono}`;
-    ctx.fillText(st.value, sx + cardW / 2, bottomY + 64);
-  });
+  // Thin economy footer line (time-dependent, like the old HUD).
+  ctx.fillStyle = p.textSecondary;
+  ctx.font = `600 ${BOARD_TYPE.economy}px ${theme.fonts.sansSemiBold}`;
+  ctx.fillText(economyLine(state, nowMs), cx, y + 1004);
 
   ctx.restore();
 }
+
+// ---------------------------------------------------------------------------
+// Assembly
+// ---------------------------------------------------------------------------
 
 function createBoardSurface(themeOrId: BoardTheme | BoardThemeId): {
   theme: BoardTheme;
@@ -586,10 +717,11 @@ function drawBoardInto(
   state?: GameState,
   nowMs?: number,
 ): void {
-  ctx.fillStyle = theme.palette.outerBg;
+  const p = theme.palette;
+  ctx.fillStyle = p.outerBg;
   ctx.fillRect(0, 0, BOARD_CANVAS_SIZE, BOARD_CANVAS_SIZE);
 
-  ctx.fillStyle = theme.palette.frameBorder;
+  ctx.fillStyle = p.frameBorder;
   roundedRectPath(
     ctx,
     BOARD_MARGIN - 8,
@@ -600,21 +732,33 @@ function drawBoardInto(
   );
   ctx.fill();
 
-  const ownerMap = new Map<string, { style: PlayerTokenStyle; name: string }>();
-  state?.players.forEach((p, idx) => {
-    ownerMap.set(p.id, { style: theme.tokens[idx % theme.tokens.length]!, name: p.name });
-  });
+  // Player / owner lookup + tokens grouped by board position.
+  const ownerMap = new Map<string, OwnerInfo>();
+  const tokensByPosition = new Map<number, Array<{ idx: number; isActive: boolean; token: PlayerTokenStyle }>>();
+  if (state) {
+    state.players.forEach((player, idx) => {
+      const token = theme.tokens[idx % theme.tokens.length]!;
+      ownerMap.set(player.id, { style: token, name: player.name, seat: token.index + 1 });
+      if (player.bankrupt) return;
+      const list = tokensByPosition.get(player.position) ?? [];
+      list.push({ idx, isActive: idx === state.currentPlayerIndex, token });
+      tokensByPosition.set(player.position, list);
+    });
+  }
 
   drawCenterCourt(ctx, theme, state, nowMs);
 
   for (const space of BOARD_SPACES) {
     const geom = getTileGeometry(space.position);
+    const tokenCount = tokensByPosition.get(space.position)?.length ?? 0;
     if (geom.side === "corner") {
-      drawCornerTile(ctx, space, geom, theme, state);
-    } else {
-      const ownerId = space.kind === "company" ? state?.properties[space.position]?.ownerId : null;
-      const ownerInfo = ownerId ? ownerMap.get(ownerId) : undefined;
-      drawRegularTile(ctx, space, geom, theme, state, ownerInfo);
+      drawCornerTile(ctx, space, geom, theme);
+    } else if (space.kind === "company") {
+      const ownerId = state?.properties[space.position]?.ownerId;
+      const owner = ownerId ? ownerMap.get(ownerId) : undefined;
+      drawCompanyTile(ctx, space, geom, theme, state, owner, tokenCount);
+    } else if (space.kind === "chance" || space.kind === "tax") {
+      drawSpecialTile(ctx, space, geom, theme, tokenCount);
     }
   }
 
@@ -625,46 +769,25 @@ function drawBoardInto(
       BOARD_MARGIN,
       BOARD_CANVAS_SIZE - 2 * BOARD_MARGIN,
       BOARD_CANVAS_SIZE - 2 * BOARD_MARGIN,
+      theme,
       99,
-      2000,
+      1200,
     );
   }
 
-  if (state) {
-    const byPosition = new Map<number, Array<{ idx: number; isActive: boolean; token: PlayerTokenStyle }>>();
-    state.players.forEach((player, idx) => {
-      if (player.bankrupt) return;
-      const list = byPosition.get(player.position) ?? [];
-      list.push({
-        idx,
-        isActive: idx === state.currentPlayerIndex,
-        token: theme.tokens[idx % theme.tokens.length]!,
-      });
-      byPosition.set(player.position, list);
+  for (const [position, entries] of tokensByPosition) {
+    const geom = getTileGeometry(position);
+    const anchors = getTokenAnchors(geom, entries.length);
+    const r = getTokenDiameter(entries.length) / 2;
+    entries.forEach((entry, i) => {
+      const anchor = anchors[i]!;
+      drawPlayerToken(ctx, anchor.x, anchor.y, r, entry.token, entry.isActive, p.activeGlow);
     });
-
-    for (const [pos, entries] of byPosition.entries()) {
-      const geom = getTileGeometry(pos);
-      const isSide = geom.side === "left" || geom.side === "right";
-      const anchors =
-        pos === 10 && entries.every((e) => state.players[e.idx]?.inJail)
-          ? entries.map((_, i) => ({
-              x: geom.rect.x + geom.rect.w - 72 + (i % 2) * 36 - (entries.length === 1 ? -10 : 18),
-              y: geom.rect.y + 42 + Math.floor(i / 2) * 36,
-            }))
-          : getTokenAnchors(geom, entries.length);
-      entries.forEach((entry, i) => {
-        const anchor = anchors[i]!;
-        const r = entries.length >= 4 || (isSide && entries.length >= 2) ? 16 : 21;
-        drawPlayerToken(ctx, anchor.x, anchor.y, r, entry.token, entry.isActive);
-      });
-    }
   }
 }
 
 /**
  * Renders either a blank base board template (`state` omitted) or a live GameState board as PNG.
- * Uses a bold, spacious 1600x1600 layout designed for high clarity inside Discord embeds.
  * Synchronous (used by asset scripts/tests); the bot hot path should use `renderBoardPngAsync`.
  */
 export function renderBoardPng(
@@ -693,10 +816,13 @@ export async function renderBoardPngAsync(
 
 /**
  * Renders the full 1600x1600 board with:
- *  - A bold glowing spotlight frame around `spotlightPosition`
- *  - A crisp directional arrow pointing from the center court to the exact landed tile
- *  - The zoomed-in Monopolymon deed/space/Chance card composited cleanly in the center court
- * Inspired by classic Discord board-game UX so players immediately see BOTH location & full details in one image.
+ *  - A bold glowing spotlight frame around the target tile (`destinationPosition` or `spotlightPosition`)
+ *  - A crisp directional arrow pointing at the tile
+ *  - The zoomed-in landing card / spotlight card composited over the center court
+ *
+ * `options.destinationPosition` lets a drawn movement Chance card highlight the destination
+ * tile while the Chance card itself stays in the center overlay. Existing callers keep the
+ * original signature.
  */
 export async function renderBoardSpotlightPng(
   themeOrId: BoardTheme | BoardThemeId,
@@ -706,6 +832,7 @@ export async function renderBoardSpotlightPng(
     nowMs?: number;
     chanceCardId?: ChanceCardId;
     overlayCard?: boolean;
+    destinationPosition?: number;
   },
 ): Promise<Buffer> {
   const { theme, canvas, ctx } = createBoardSurface(themeOrId);
@@ -713,29 +840,34 @@ export async function renderBoardSpotlightPng(
   drawBoardInto(ctx, theme, state, options?.nowMs);
 
   const space = BOARD_SPACES[spotlightPosition]!;
+  const highlightPosition = options?.destinationPosition ?? spotlightPosition;
+  const highlightSpace = getSpace(highlightPosition);
   const geom = getTileGeometry(spotlightPosition);
-  const { x, y, w, h } = geom.rect;
+  const highlightGeom = getTileGeometry(highlightPosition);
+  const { x, y, w, h } = highlightGeom.rect;
   const targetCx = x + w / 2;
   const targetCy = y + h / 2;
   const centerCx = BOARD_CANVAS_SIZE / 2;
   const centerCy = BOARD_CANVAS_SIZE / 2;
+  const p = theme.palette;
 
-  // Soft dim scrim over center court only (keeps outer board crisp & readable!)
+  // Soft dim scrim over center court only (keeps outer board crisp & readable).
   ctx.save();
-  ctx.fillStyle = theme.id === "modern" ? "rgba(7, 13, 25, 0.42)" : "rgba(44, 30, 20, 0.24)";
+  ctx.fillStyle = withAlpha(p.outerBg, theme.id === "modern" ? 0.5 : 0.34);
   ctx.fillRect(CENTER_ORIGIN, CENTER_ORIGIN, CENTER_SIZE, CENTER_SIZE);
   ctx.restore();
 
-  // Optional center card overlay (company deed, drawn Chance, Casino, Tax, GO, Go To Jail)
-  const shouldOverlay = options?.overlayCard ?? !(space.kind === "jail" && !state.players[state.currentPlayerIndex]?.inJail);
+  // Optional center card overlay (company slip or space/chance/casino/tax/go/jail card).
+  const shouldOverlay =
+    options?.overlayCard ?? !(highlightSpace.kind === "jail" && !state.players[state.currentPlayerIndex]?.inJail);
   let arrowStartX = centerCx;
   let arrowStartY = centerCy;
 
   if (shouldOverlay) {
-    // Render the overlay card into its own canvas and composite it directly (no PNG round-trip).
+    const isCompany = space.kind === "company";
     const cardCanvas = createCanvas(
-      space.kind === "company" ? SPOTLIGHT_CARD_WIDTH : SPACE_CARD_WIDTH,
-      space.kind === "company" ? SPOTLIGHT_CARD_HEIGHT : SPACE_CARD_HEIGHT,
+      isCompany ? SPOTLIGHT_CARD_WIDTH : SPACE_CARD_WIDTH,
+      isCompany ? SPOTLIGHT_CARD_HEIGHT : SPACE_CARD_HEIGHT,
     );
     const cardCtx = cardCanvas.getContext("2d");
     if (space.kind === "company") {
@@ -747,9 +879,8 @@ export async function renderBoardSpotlightPng(
       });
     }
 
-    // Fill right out to the edges of the center court so cards are MASSIVE & crisp on Discord!
     const maxW = CENTER_SIZE - 40; // 1084
-    const maxH = CENTER_SIZE - 40; // 1084
+    const maxH = CENTER_SIZE - 40;
     const scale = Math.min(maxW / cardCanvas.width, maxH / cardCanvas.height);
     const drawW = Math.round(cardCanvas.width * scale);
     const drawH = Math.round(cardCanvas.height * scale);
@@ -757,17 +888,17 @@ export async function renderBoardSpotlightPng(
     const drawY = Math.round(centerCy - drawH / 2);
 
     ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.58)";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
     ctx.shadowBlur = 34;
     ctx.shadowOffsetY = 14;
     roundedRectPath(ctx, drawX - 6, drawY - 6, drawW + 12, drawH + 12, theme.id === "modern" ? 26 : 8);
-    ctx.fillStyle = theme.id === "modern" ? "#0F172A" : "#3A2C21";
+    ctx.fillStyle = p.frameBorder;
     ctx.fill();
     ctx.shadowColor = "transparent";
     ctx.drawImage(cardCanvas, drawX, drawY, drawW, drawH);
     ctx.restore();
 
-    // Start the pointer arrow cleanly from the edge of the center card closest to the landed tile
+    // Start the pointer arrow from the edge of the center card closest to the target tile.
     const vx = targetCx - centerCx;
     const vy = targetCy - centerCy;
     const dist = Math.hypot(vx, vy) || 1;
@@ -780,7 +911,7 @@ export async function renderBoardSpotlightPng(
     arrowStartY = centerCy + uy * tEdge;
   }
 
-  // Stop the arrow cleanly RIGHT AT the spotlight tile's outer border (never overlapping the price!)
+  // Stop the arrow cleanly at the target tile's outer border.
   const dx = targetCx - arrowStartX;
   const dy = targetCy - arrowStartY;
   const len = Math.hypot(dx, dy) || 1;
@@ -792,7 +923,6 @@ export async function renderBoardSpotlightPng(
   const stopX = targetCx - ux * tileEdgeOffset;
   const stopY = targetCy - uy * tileEdgeOffset;
 
-  // When there's no center card overlay, keep the arrow short & crisp near the target corner
   if (!shouldOverlay) {
     const maxLen = 210;
     const rawLen = Math.hypot(stopX - arrowStartX, stopY - arrowStartY);
@@ -801,14 +931,14 @@ export async function renderBoardSpotlightPng(
       arrowStartY = stopY - uy * maxLen;
     }
   }
-  const highlightColor = theme.id === "modern" ? "#F43F5E" : "#C1272D";
+  const highlightColor = p.signal;
 
-  // Glowing directional arrow (draws crisp pointer even when card nearly touches the edge!)
+  // Directional arrow.
   const arrowDist = Math.hypot(stopX - arrowStartX, stopY - arrowStartY);
   if (arrowDist > 8) {
     ctx.save();
     if (arrowDist > 34) {
-      ctx.strokeStyle = "#FFFFFF";
+      ctx.strokeStyle = KEYLINE_WHITE;
       ctx.lineWidth = 20;
       ctx.lineCap = "round";
       ctx.beginPath();
@@ -824,13 +954,12 @@ export async function renderBoardSpotlightPng(
       ctx.stroke();
     }
 
-    // Crisp triangular arrowhead
     const headLen = Math.min(42, Math.max(26, arrowDist + 16));
     const headW = 28;
     const perpX = -uy;
     const perpY = ux;
     ctx.fillStyle = highlightColor;
-    ctx.strokeStyle = "#FFFFFF";
+    ctx.strokeStyle = KEYLINE_WHITE;
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(stopX + ux * 12, stopY + uy * 12);
@@ -842,10 +971,10 @@ export async function renderBoardSpotlightPng(
     ctx.restore();
   }
 
-  // Bold glowing spotlight rectangle around the exact landed square
+  // Glowing spotlight frame around the target square.
   ctx.save();
   roundedRectPath(ctx, x - 5, y - 5, w + 10, h + 10, theme.id === "modern" ? 12 : 4);
-  ctx.strokeStyle = "#FFFFFF";
+  ctx.strokeStyle = KEYLINE_WHITE;
   ctx.lineWidth = 16;
   ctx.stroke();
 

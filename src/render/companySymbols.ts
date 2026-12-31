@@ -3,8 +3,9 @@ import type { PropertyGroupId } from "../engine/index.js";
 import { drawSectorIcon } from "./drawHelpers.js";
 
 /**
- * Draws a crisp, original geometric vector emblem inspired by each company's identity
- * (never scrapes external trademarked logo binaries). Falls back to sector icon.
+ * Draws a simple geometric shorthand inspired by each company's identity for this
+ * fan-made game (no external logo binaries are copied or scraped; likenesses are
+ * acknowledged as fan-project shorthand, not licensed marks). Falls back to the sector icon.
  */
 export function drawCompanySymbol(
   ctx: SKRSContext2D,

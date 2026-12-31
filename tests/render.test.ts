@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadImage } from "@napi-rs/canvas";
+import { GlobalFonts, loadImage } from "@napi-rs/canvas";
 import { describe, expect, it, vi } from "vitest";
 import {
   BOARD_SPACES,
@@ -20,14 +20,21 @@ import {
 } from "../src/engine/index.js";
 import {
   BOARD_THEME_IDS,
+  BUNDLED_FONTS,
+  BUNDLED_FONT_LICENSES,
   GuildThemeStore,
+  ensureFontsRegistered,
   getActiveRentTier,
+  getBoardTheme,
+  missingFontFiles,
   renderBoardPng,
   renderBoardPngAsync,
   renderBoardSpotlightPng,
+  renderBrandAvatarPng,
   renderDeedCardPng,
   renderDiceRollPng,
   renderSpaceCardPng,
+  resolveFontDir,
   type BoardThemeId,
 } from "../src/render/index.js";
 
@@ -83,6 +90,31 @@ describe("board renderer & guild theme store", () => {
       await expect(imageDimensions(dice)).resolves.toEqual({ width: 680, height: 220 });
       await expect(imageDimensions(spotlight)).resolves.toEqual({ width: 1600, height: 1600 });
     }
+  });
+
+  it("renders the original brand avatar at 512 and Discord sizes", async () => {
+    for (const size of [512, 64, 48, 32]) {
+      const png = renderBrandAvatarPng(size);
+      expect(png.subarray(0, 8)).toEqual(PNG_MAGIC);
+      await expect(imageDimensions(png)).resolves.toEqual({ width: size, height: size });
+    }
+  });
+
+  it("highlights a Chance card's destination tile without changing the Chance card overlay", async () => {
+    const state = createRenderTestState();
+    const chance = BOARD_SPACES.find((space) => space.kind === "chance")!;
+    const chanceOnly = await renderBoardSpotlightPng("modern", state, chance.position, {
+      nowMs: 1000,
+      chanceCardId: "advance_to_tesla",
+    });
+    const withDestination = await renderBoardSpotlightPng("modern", state, chance.position, {
+      nowMs: 1000,
+      chanceCardId: "advance_to_tesla",
+      destinationPosition: 31,
+    });
+    expect(withDestination.subarray(0, 8)).toEqual(PNG_MAGIC);
+    await expect(imageDimensions(withDestination)).resolves.toEqual({ width: 1600, height: 1600 });
+    expect(withDestination.equals(chanceOnly)).toBe(false);
   });
 
   it("renders spotlight overlays for companies, corners, jail, and Chance cards", async () => {
@@ -397,65 +429,48 @@ describe("getActiveRentTier (rent highlight rules)", () => {
   });
 });
 
-describe("ensureFontsRegistered failure backoff", () => {
-  it("bounds repeated font probes when lookup is unavailable and recovers once fonts return", async () => {
-    vi.resetModules();
-    const execFileSync = vi.fn((..._args: unknown[]): string => {
-      throw Object.assign(new Error("spawn fc-match ENOENT"), { code: "ENOENT" });
-    });
-    const existsSync = vi.fn((_path: unknown): boolean => false);
-    const registeredAliases = new Set<string>();
-    const GlobalFonts = {
-      has: vi.fn((name: string): boolean => registeredAliases.has(name)),
-      registerFromPath: vi.fn((_path: string, alias: string) => {
-        registeredAliases.add(alias);
-        return { alias };
-      }),
-    };
-    vi.doMock("node:child_process", () => ({ execFileSync }));
-    vi.doMock("node:fs", () => ({ existsSync }));
-    vi.doMock("@napi-rs/canvas", () => ({ GlobalFonts }));
-
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    try {
-      const fonts = await import("../src/render/fonts.js");
-
-      // First call with no fc-match: one burst of probes, all aliases fail.
-      fonts.ensureFontsRegistered();
-      const firstBurstCalls = execFileSync.mock.calls.length;
-      expect(firstBurstCalls).toBeGreaterThan(0);
-      expect(registeredAliases.size).toBe(0);
-
-      // Repeated renders during the cooldown must not spawn fc-match again.
-      for (let i = 0; i < 25; i += 1) {
-        fonts.ensureFontsRegistered();
-      }
-      expect(execFileSync.mock.calls.length).toBe(firstBurstCalls);
-
-      // After the backoff window a later render retries (bounded, not a permanent give-up).
-      now.mockReturnValue(1_000_000 + 24 * 60 * 60_000);
-      execFileSync.mockImplementation((...args: unknown[]): string => {
-        const argv = args[1] as string[];
-        const pattern = argv[argv.length - 1] ?? "";
-        return `/usr/share/fonts/fake/${pattern.split(":")[0]!.replace(/\s+/g, "")}.ttf`;
-      });
-      existsSync.mockReturnValue(true);
-      fonts.ensureFontsRegistered();
-      expect(registeredAliases.size).toBe(5);
-      expect(GlobalFonts.has("MonopolymonSans")).toBe(true);
-
-      // Once every alias is registered, later calls never probe again.
-      const afterRecoveryCalls = execFileSync.mock.calls.length;
-      fonts.ensureFontsRegistered();
-      expect(execFileSync.mock.calls.length).toBe(afterRecoveryCalls);
-    } finally {
-      now.mockRestore();
-      warn.mockRestore();
-      vi.doUnmock("node:child_process");
-      vi.doUnmock("node:fs");
-      vi.doUnmock("@napi-rs/canvas");
-      vi.resetModules();
+describe("bundled fonts (no host lookup)", () => {
+  it("registers every bundled face from assets/fonts and ships its OFL license", () => {
+    ensureFontsRegistered();
+    const dir = resolveFontDir();
+    expect(dir.endsWith(join("assets", "fonts"))).toBe(true);
+    for (const face of BUNDLED_FONTS) {
+      expect(existsSync(join(dir, face.file))).toBe(true);
+      expect(GlobalFonts.has(face.alias)).toBe(true);
     }
+    for (const license of BUNDLED_FONT_LICENSES) {
+      expect(existsSync(join(dir, license))).toBe(true);
+    }
+    // Both themes reference only bundled aliases (no host families).
+    const aliases = new Set(BUNDLED_FONTS.map((face) => face.alias));
+    for (const themeId of BOARD_THEME_IDS) {
+      const theme = getBoardTheme(themeId);
+      for (const alias of Object.values(theme.fonts)) {
+        expect(aliases.has(alias)).toBe(true);
+      }
+    }
+  });
+
+  it("resolves the repo font directory and honors MONOPOLYMON_FONT_DIR with a clear error", () => {
+    const original = process.env["MONOPOLYMON_FONT_DIR"];
+    const tempDir = mkdtempSync(join(tmpdir(), "monopolymon-fonts-"));
+    try {
+      delete process.env["MONOPOLYMON_FONT_DIR"];
+      expect(resolveFontDir()).toBe(join(process.cwd(), "assets", "fonts"));
+
+      process.env["MONOPOLYMON_FONT_DIR"] = tempDir;
+      expect(() => resolveFontDir()).toThrow(/missing bundled font file/i);
+      expect(missingFontFiles(tempDir)).toEqual(BUNDLED_FONTS.map((face) => face.file));
+    } finally {
+      if (original === undefined) delete process.env["MONOPOLYMON_FONT_DIR"];
+      else process.env["MONOPOLYMON_FONT_DIR"] = original;
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("never calls fc-match or spawns child processes from fonts.ts", () => {
+    const source = readFileSync(new URL("../src/render/fonts.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/node:child_process|execFileSync|execFile\(/);
+    expect(source).not.toMatch(/RETRY_|nextRetryAtMs|warnedAliases/);
   });
 });

@@ -10,101 +10,115 @@ import { renderDeedCardPng } from "./deedRenderer.js";
 import {
   drawChanceCardGraphic,
   drawDieFace,
-  drawParchmentGrain,
+  drawSirenIcon,
   drawSpeedDieFace,
-  drawWrappedText,
   roundedRectPath,
+  wrapTextLines,
 } from "./drawHelpers.js";
+import {
+  drawEditionFooter,
+  drawFittedText,
+  drawPaperShell,
+  drawTintedCell,
+} from "./cardKit.js";
 import { ensureFontsRegistered } from "./fonts.js";
+import { CARD_TYPE, withAlpha } from "./tokens.js";
+import {
+  chanceCardExtra,
+  chanceCardTitle,
+  formatMoney,
+} from "./labels.js";
 import { encodePng } from "./png.js";
 import { getBoardTheme, type BoardTheme, type BoardThemeId } from "./themes.js";
 
 export const SPACE_CARD_WIDTH = 560;
 export const SPACE_CARD_HEIGHT = 460;
 
-/**
- * Renders a crisp wide banner PNG showing the player's dice roll (+ Speed Die if active).
- * Used as Embed 1 image when sending a fresh Roll message.
- */
-export function renderDiceRollPng(
-  themeOrId: BoardTheme | BoardThemeId,
-  roll: DiceRoll,
-  rollerName?: string,
-): Buffer {
-  ensureFontsRegistered();
-  const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
-  const W = 680;
-  const H = 220;
-  const canvas = createCanvas(W, H);
-  const ctx = canvas.getContext("2d");
+const CARD_META_Y = 44;
+const CARD_FOOTER_Y = 428;
 
-  ctx.fillStyle = theme.palette.outerBg;
-  ctx.fillRect(0, 0, W, H);
+/** Meta row: labelled space index on the left, semantic label on the right. */
+function drawSpaceMeta(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  position: number,
+  label: string,
+  accent: string,
+): void {
+  ctx.save();
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = theme.palette.paperMuted;
+  ctx.textAlign = "left";
+  ctx.font = `700 ${CARD_TYPE.spaceMeta}px ${theme.fonts.sansBold}`;
+  ctx.fillText(`SPACE #${position}`, 44, CARD_META_Y + 1);
 
-  roundedRectPath(ctx, 14, 14, W - 28, H - 28, theme.id === "modern" ? 20 : 6);
-  ctx.fillStyle = theme.palette.tileBg;
-  ctx.fill();
-  ctx.lineWidth = theme.doubleRules ? 4 : 2.5;
-  ctx.strokeStyle = theme.palette.tileBorder;
-  ctx.stroke();
+  ctx.fillStyle = accent;
+  ctx.textAlign = "right";
+  ctx.fillText(label, SPACE_CARD_WIDTH - 44, CARD_META_Y + 1);
+  ctx.restore();
+}
 
-  if (theme.useGrain) {
-    ctx.save();
-    roundedRectPath(ctx, 14, 14, W - 28, H - 28, 6);
-    ctx.clip();
-    drawParchmentGrain(ctx, 14, 14, W - 28, H - 28, 321, 700);
-    ctx.restore();
+/** Draws centered wrapped body copy, shrinking the font until it fits `maxHeight`. */
+function drawBodyCopy(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  text: string,
+  cx: number,
+  cy: number,
+  maxWidth: number,
+  maxHeight: number,
+  options: { maxSize?: number; minSize?: number; color?: string; weight?: number; alias?: string } = {},
+): void {
+  const maxSize = options.maxSize ?? 23;
+  const minSize = options.minSize ?? 16;
+  const weight = options.weight ?? 500;
+  const alias = options.alias ?? theme.fonts.sansMedium;
+  const color = options.color ?? theme.palette.paperInk;
+  let size = maxSize;
+  let lines: string[] = [];
+  for (; size >= minSize; size -= 1) {
+    ctx.font = `${weight} ${size}px ${alias}`;
+    lines = wrapTextLines(ctx, text, maxWidth);
+    if (lines.length * Math.round(size * 1.3) <= maxHeight) break;
   }
-
-  const diceSize = 112;
-  const gap = 24;
-  const count = roll.speedDie ? 3 : 2;
-  const diceTotalW = count * diceSize + (count - 1) * gap;
-  const startX = 48;
-  const dy = (H - diceSize) / 2;
-
-  drawDieFace(ctx, startX, dy, diceSize, roll.die1, theme);
-  drawDieFace(ctx, startX + diceSize + gap, dy, diceSize, roll.die2, theme);
-  if (roll.speedDie) {
-    drawSpeedDieFace(ctx, startX + 2 * (diceSize + gap), dy, diceSize, roll.speedDie, theme);
-  }
-
-  const textX = startX + diceTotalW + 34;
-  const textW = W - textX - 28;
-  const textCx = textX + textW / 2;
-
+  const lineHeight = Math.round(size * 1.3);
+  const startY = cy - ((lines.length - 1) * lineHeight) / 2;
+  ctx.save();
+  ctx.fillStyle = color;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  if (rollerName) {
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 18px ${theme.fonts.display}`;
-    ctx.fillText(rollerName.toUpperCase(), textCx, H / 2 - 42);
-  }
+  ctx.font = `${weight} ${size}px ${alias}`;
+  lines.forEach((line, idx) => ctx.fillText(line, cx, startY + idx * lineHeight));
+  ctx.restore();
+}
 
-  ctx.fillStyle = theme.palette.textPrimary;
-  ctx.font = `900 58px ${theme.fonts.mono}`;
-  ctx.fillText(String(roll.total), textCx, H / 2 + 8);
-
-  const badge = roll.isTriple
-    ? "TRIPLE!"
-    : roll.isDoubles
-      ? "DOUBLES!"
-      : roll.speedDie === "bus"
-        ? "BUS CHOICE"
-        : roll.speedDie === "m1"
-          ? "MR. MONOPOLY"
-          : "TOTAL";
-  ctx.fillStyle =
-    roll.isTriple || roll.isDoubles ? theme.palette.goColor : theme.palette.chanceColor;
-  ctx.font = `bold 16px ${theme.fonts.display}`;
-  ctx.fillText(badge, textCx, H / 2 + 56);
-
-  return encodePng(canvas);
+/** Draws a horizontal rule row for the Casino rules panel. */
+function drawRuleRow(
+  ctx: SKRSContext2D,
+  theme: BoardTheme,
+  label: string,
+  value: string,
+  x: number,
+  cy: number,
+  w: number,
+): void {
+  const p = theme.palette;
+  ctx.save();
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = p.paperMuted;
+  ctx.textAlign = "left";
+  ctx.font = `600 18px ${theme.fonts.sansSemiBold}`;
+  ctx.fillText(label, x, cy + 1);
+  ctx.fillStyle = p.paperInk;
+  ctx.textAlign = "right";
+  ctx.font = `700 19px ${theme.fonts.sansBold}`;
+  ctx.fillText(value, x + w, cy + 1);
+  ctx.restore();
 }
 
 /**
- * Renders a bespoke PNG card for ANY of the 40 board spaces (companies delegate to `renderDeedCardPng`,
- * corners/tax/chance render dedicated themed artwork cards).
+ * Renders a bespoke PNG card for ANY of the 40 board spaces (companies delegate to
+ * `renderDeedCardPng`; corners/tax/chance render paper cards sharing one shell).
  */
 export function renderSpaceCardPng(
   themeOrId: BoardTheme | BoardThemeId,
@@ -130,7 +144,8 @@ export function renderSpaceCardPng(
 
 /**
  * Draws a non-company space card into the supplied 560x460 context.
- * Kept raster-only so `renderBoardSpotlightPng` can composite it without a PNG round-trip.
+ * Paper in both themes; raster-only so the board spotlight can composite it without a
+ * PNG round-trip.
  */
 export function drawSpaceCardInto(
   ctx: SKRSContext2D,
@@ -149,209 +164,351 @@ export function drawSpaceCardInto(
   }
   const W = SPACE_CARD_WIDTH;
   const H = SPACE_CARD_HEIGHT;
-
-  ctx.fillStyle = theme.palette.outerBg;
-  ctx.fillRect(0, 0, W, H);
-
-  const pad = 20;
-  const rad = theme.id === "modern" ? 22 : 6;
-  roundedRectPath(ctx, pad, pad, W - pad * 2, H - pad * 2, rad);
-  ctx.fillStyle = theme.palette.tileBg;
-  ctx.fill();
-
-  if (theme.useGrain) {
-    ctx.save();
-    roundedRectPath(ctx, pad, pad, W - pad * 2, H - pad * 2, rad);
-    ctx.clip();
-    drawParchmentGrain(ctx, pad, pad, W - pad * 2, H - pad * 2, 500 + position, 900);
-    ctx.restore();
-  }
-
-  const accent =
-    space.kind === "go"
-      ? theme.palette.goColor
-      : space.kind === "jail"
-        ? theme.palette.jailColor
-        : space.kind === "casino"
-          ? theme.palette.casinoColor
-          : space.kind === "chance"
-            ? theme.palette.chanceColor
-            : theme.palette.taxColor;
-
-  ctx.lineWidth = theme.doubleRules ? 5 : 3;
-  ctx.strokeStyle = accent;
-  roundedRectPath(ctx, pad, pad, W - pad * 2, H - pad * 2, rad);
-  ctx.stroke();
-
-  if (theme.doubleRules) {
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = theme.palette.innerFrameBorder;
-    ctx.strokeRect(pad + 10, pad + 10, W - (pad + 10) * 2, H - (pad + 10) * 2);
-  }
-
+  const p = theme.palette;
   const cx = W / 2;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
 
-  // Position pill top-right
-  roundedRectPath(ctx, W - pad - 88, pad + 18, 68, 30, theme.id === "modern" ? 15 : 3);
-  ctx.fillStyle = theme.palette.priceBg;
-  ctx.fill();
-  ctx.fillStyle = theme.palette.textPrimary;
-  ctx.font = `bold 15px ${theme.fonts.mono}`;
-  ctx.fillText(`#${space.position}`, W - pad - 54, pad + 34);
+  drawPaperShell(ctx, theme, W, H, { seed: 500 + position, grainDensity: 900 });
 
-  if (space.kind === "go") {
-    ctx.fillStyle = accent;
-    ctx.font = `900 108px ${theme.fonts.display}`;
-    ctx.fillText("GO", cx, 148);
+  if (space.kind === "chance") {
+    const accent = p.cardChance;
+    drawSpaceMeta(ctx, theme, position, "CHANCE", accent);
+    const card = options?.chanceCardId ? CHANCE_CARDS[options.chanceCardId] : undefined;
+    if (card) {
+      // Title = action; body = only the extra clause.
+      drawFittedText(ctx, chanceCardTitle(card.id), cx, 136, {
+        fontAlias: theme.fonts.displayBlack,
+        weight: 900,
+        maxSize: CARD_TYPE.spaceTitle - 2,
+        minSize: 28,
+        maxWidth: W - 92,
+        color: p.paperInk,
+      });
+      const boxX = 48;
+      const boxY = 200;
+      const boxW = W - 96;
+      const boxH = 156;
+      roundedRectPath(ctx, boxX, boxY, boxW, boxH, theme.id === "modern" ? 14 : 4);
+      ctx.fillStyle = withAlpha(accent, 0.1);
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = accent;
+      ctx.stroke();
+      drawBodyCopy(ctx, theme, chanceCardExtra(card.id), cx, boxY + boxH / 2, boxW - 48, boxH - 34, {
+        maxSize: 23,
+        minSize: 16,
+        weight: 500,
+        alias: theme.fonts.sansMedium,
+        color: p.paperInk,
+      });
+    } else {
+      drawChanceCardGraphic(ctx, cx - 78, 74, 156, 232, theme, "CHANCE", "?");
+      drawBodyCopy(
+        ctx,
+        theme,
+        "Draw the top card from the 20-card Chance deck.",
+        cx,
+        362,
+        W - 130,
+        64,
+        { maxSize: 22, minSize: 17, weight: 500, alias: theme.fonts.sansMedium, color: p.paperInk },
+      );
+    }
+  } else if (space.kind === "casino") {
+    const accent = p.cardCasino;
+    drawSpaceMeta(ctx, theme, position, "CASINO", accent);
 
+    // 777 chip.
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, 110, 44, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(accent, 0.1);
+    ctx.fill();
+    ctx.lineWidth = 5;
     ctx.strokeStyle = accent;
-    ctx.lineWidth = 10;
+    ctx.setLineDash([12, 9]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = accent;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `900 42px ${theme.fonts.displayBlack}`;
+    ctx.fillText("777", cx, 112);
+    ctx.restore();
+
+    drawFittedText(ctx, "CASINO", cx, 182, {
+      fontAlias: theme.fonts.displayBlack,
+      weight: 900,
+      maxSize: 44,
+      minSize: 30,
+      maxWidth: W - 100,
+      color: p.paperInk,
+    });
+
+    const pot = options?.state?.casinoJackpot;
+    const jackpotText = pot !== undefined ? `Jackpot ${formatMoney(pot)}` : "Progressive jackpot";
+    drawFittedText(ctx, jackpotText, cx, 220, {
+      fontAlias: theme.fonts.monoBold,
+      weight: 700,
+      maxSize: 26,
+      minSize: 20,
+      maxWidth: W - 100,
+      color: accent,
+    });
+
+    // Rules panel: three labelled rows (no duplicate jackpot amount).
+    const panelX = 48;
+    const panelY = 242;
+    const panelW = W - 96;
+    const panelH = 136;
+    drawTintedCell(ctx, theme, panelX, panelY, panelW, panelH, p.paperTint, theme.id === "modern" ? 12 : 3);
+    const bet = options?.state?.rules.casinoBetAmount ?? 1000;
+    const rules: Array<[string, string]> = [
+      ["Bet", formatMoney(bet)],
+      ["Pick 1–3 of 1–6", "Match pays 6× / 3× / 2×"],
+      ["Jackpot chance", "1 in 20 per bet"],
+    ];
+    rules.forEach(([label, value], idx) => {
+      const rowCy = panelY + 28 + idx * 40;
+      drawRuleRow(ctx, theme, label, value, panelX + 18, rowCy, panelW - 36);
+      if (idx < rules.length - 1) {
+        ctx.save();
+        ctx.strokeStyle = p.paperRule;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(panelX + 18, panelY + 28 + idx * 40 + 20);
+        ctx.lineTo(panelX + panelW - 18, panelY + 28 + idx * 40 + 20);
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
+  } else if (space.kind === "go") {
+    const accent = p.cardGo;
+    drawSpaceMeta(ctx, theme, position, "GO", accent);
+    drawFittedText(ctx, "GO", cx, 134, {
+      fontAlias: theme.fonts.displayBlack,
+      weight: 900,
+      maxSize: 92,
+      minSize: 60,
+      maxWidth: W - 160,
+      color: accent,
+    });
+
+    const ay = 200;
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 9;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
-    ctx.moveTo(cx + 92, 232);
-    ctx.lineTo(cx - 92, 232);
-    ctx.lineTo(cx - 56, 204);
-    ctx.moveTo(cx - 92, 232);
-    ctx.lineTo(cx - 56, 260);
+    ctx.moveTo(cx + 78, ay);
+    ctx.lineTo(cx - 78, ay);
+    ctx.lineTo(cx - 48, ay - 22);
+    ctx.moveTo(cx - 78, ay);
+    ctx.lineTo(cx - 48, ay + 22);
     ctx.stroke();
+    ctx.restore();
 
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `bold 24px ${theme.fonts.display}`;
-    ctx.fillText("COLLECT $2,000 SALARY", cx, 316);
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 18px ${theme.fonts.sans}`;
-    ctx.fillText("+$1,000 bonus when landing exactly on GO!", cx, 358);
+    drawFittedText(ctx, "Collect $2,000 salary", cx, 268, {
+      fontAlias: theme.fonts.sansBold,
+      weight: 700,
+      maxSize: 28,
+      minSize: 20,
+      maxWidth: W - 100,
+      color: p.paperInk,
+    });
+    drawBodyCopy(
+      ctx,
+      theme,
+      "+$1,000 landing bonus when you land exactly on GO",
+      cx,
+      322,
+      W - 130,
+      64,
+      { maxSize: 20, minSize: 16, weight: 500, alias: theme.fonts.sansMedium, color: p.paperMuted },
+    );
   } else if (space.kind === "jail") {
-    const cs = 156;
-    const cx0 = cx - cs / 2;
-    const cy0 = 70;
-    ctx.fillStyle = theme.id === "modern" ? "rgba(251, 146, 60, 0.2)" : "#D4B895";
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 5;
-    roundedRectPath(ctx, cx0, cy0, cs, cs, theme.id === "modern" ? 14 : 4);
-    ctx.fill();
-    ctx.stroke();
+    const accent = p.cardJail;
+    drawSpaceMeta(ctx, theme, position, "JAIL", accent);
 
-    ctx.strokeStyle = theme.id === "modern" ? "#FDBA74" : "#3A2C21";
-    ctx.lineWidth = 6;
+    const bx = cx - 64;
+    const by = 70;
+    const bw = 128;
+    const bh = 82;
+    ctx.save();
+    roundedRectPath(ctx, bx, by, bw, bh, theme.id === "modern" ? 10 : 3);
+    ctx.fillStyle = withAlpha(accent, 0.1);
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
+    ctx.lineWidth = 4.5;
     for (let i = 1; i <= 4; i++) {
-      const bx = cx0 + (cs / 5) * i;
+      const lx = bx + (bw / 5) * i;
       ctx.beginPath();
-      ctx.moveTo(bx, cy0 + 8);
-      ctx.lineTo(bx, cy0 + cs - 8);
+      ctx.moveTo(lx, by + 8);
+      ctx.lineTo(lx, by + bh - 8);
       ctx.stroke();
     }
-
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 44px ${theme.fonts.display}`;
-    ctx.fillText("JAIL", cx, 286);
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 18px ${theme.fonts.sans}`;
-    drawWrappedText(
-      ctx,
-      "Just visiting if you rolled here. Jailed owners collect $0 rent.",
-      cx,
-      348,
-      W - 110,
-      26,
-    );
-  } else if (space.kind === "casino") {
     ctx.beginPath();
-    ctx.arc(cx, 146, 78, 0, Math.PI * 2);
-    ctx.fillStyle = theme.id === "modern" ? "rgba(192, 132, 252, 0.22)" : "rgba(107, 33, 168, 0.14)";
-    ctx.fill();
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = accent;
-    ctx.setLineDash([20, 12]);
+    ctx.moveTo(bx + 8, by + bh / 2);
+    ctx.lineTo(bx + bw - 8, by + bh / 2);
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.restore();
 
-    ctx.fillStyle = accent;
-    ctx.font = `900 46px ${theme.fonts.display}`;
-    ctx.fillText("777", cx, 148);
-
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 44px ${theme.fonts.display}`;
-    ctx.fillText("CASINO", cx, 276);
-
-    const pot = options?.state?.casinoJackpot ?? 0;
-    ctx.fillStyle = accent;
-    ctx.font = `bold 20px ${theme.fonts.mono}`;
-    ctx.fillText(`JACKPOT: $${pot.toLocaleString()}`, cx, 326);
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 17px ${theme.fonts.sans}`;
-    ctx.fillText("$1,000 bet · Pick 1–3# (6× / 3× / 2×) · 1-in-20 jackpot", cx, 368);
+    drawFittedText(ctx, "JAIL", cx, 204, {
+      fontAlias: theme.fonts.displayBlack,
+      weight: 900,
+      maxSize: 48,
+      minSize: 32,
+      maxWidth: W - 120,
+      color: p.paperInk,
+    });
+    drawBodyCopy(ctx, theme, "Just visiting if you rolled here.", cx, 274, W - 120, 34, {
+      maxSize: 22,
+      minSize: 17,
+      weight: 500,
+      alias: theme.fonts.sansMedium,
+      color: p.paperInk,
+    });
+    drawBodyCopy(ctx, theme, "Jailed owners collect $0 rent.", cx, 316, W - 120, 34, {
+      maxSize: 22,
+      minSize: 17,
+      weight: 500,
+      alias: theme.fonts.sansMedium,
+      color: p.paperMuted,
+    });
   } else if (space.kind === "go_to_jail") {
-    ctx.beginPath();
-    ctx.arc(cx, 148, 74, 0, Math.PI * 2);
-    ctx.fillStyle = theme.id === "modern" ? "rgba(251, 113, 133, 0.24)" : "rgba(153, 27, 27, 0.16)";
-    ctx.fill();
-    ctx.lineWidth = 7;
-    ctx.strokeStyle = accent;
-    ctx.stroke();
-
-    ctx.fillStyle = accent;
-    ctx.font = `900 84px ${theme.fonts.display}`;
-    ctx.fillText("!", cx, 150);
-
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 42px ${theme.fonts.display}`;
-    ctx.fillText("GO TO JAIL", cx, 278);
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 18px ${theme.fonts.sans}`;
-    drawWrappedText(ctx, "Move straight to Jail (#10). Do not collect GO salary.", cx, 342, W - 110, 26);
+    const accent = p.cardJail;
+    drawSpaceMeta(ctx, theme, position, "GO TO JAIL", accent);
+    drawSirenIcon(ctx, cx, 124, 98, accent);
+    drawFittedText(ctx, "GO TO JAIL", cx, 208, {
+      fontAlias: theme.fonts.displayBlack,
+      weight: 900,
+      maxSize: 46,
+      minSize: 30,
+      maxWidth: W - 100,
+      color: p.paperInk,
+    });
+    drawBodyCopy(ctx, theme, "Move straight to Jail (#10). Do not collect GO salary.", cx, 300, W - 130, 78, {
+      maxSize: 22,
+      minSize: 17,
+      weight: 500,
+      alias: theme.fonts.sansMedium,
+      color: p.paperInk,
+    });
   } else if (space.kind === "tax") {
-    ctx.fillStyle = accent;
-    ctx.font = `900 32px ${theme.fonts.display}`;
-    ctx.fillText("MANDATORY TAX", cx, 112);
+    const accent = p.cardTax;
+    drawSpaceMeta(ctx, theme, position, "TAX", accent);
+    ctx.save();
+    ctx.fillStyle = p.paperMuted;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `700 19px ${theme.fonts.sansBold}`;
+    ctx.fillText("MANDATORY TAX", cx, 96);
+    ctx.restore();
 
-    ctx.fillStyle = theme.palette.textPrimary;
-    ctx.font = `900 48px ${theme.fonts.display}`;
-    ctx.fillText(space.name.toUpperCase(), cx, 192);
+    drawFittedText(ctx, space.name, cx, 150, {
+      fontAlias: theme.fonts.displayBlack,
+      weight: 900,
+      maxSize: 46,
+      minSize: 28,
+      maxWidth: W - 100,
+      color: p.paperInk,
+    });
 
-    roundedRectPath(ctx, cx - 130, 248, 260, 74, theme.id === "modern" ? 16 : 4);
-    ctx.fillStyle = theme.palette.priceBg;
+    const pillW = 268;
+    const pillH = 78;
+    const pillY = 196;
+    roundedRectPath(ctx, cx - pillW / 2, pillY, pillW, pillH, theme.id === "modern" ? 16 : 4);
+    ctx.fillStyle = p.paperTint;
     ctx.fill();
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = accent;
     ctx.stroke();
+    drawFittedText(ctx, `Pay ${formatMoney(space.amount)}`, cx, pillY + pillH / 2 + 1, {
+      fontAlias: theme.fonts.monoBold,
+      weight: 700,
+      maxSize: 40,
+      minSize: 28,
+      maxWidth: pillW - 32,
+      color: accent,
+    });
 
-    ctx.fillStyle = accent;
-    ctx.font = `900 40px ${theme.fonts.mono}`;
-    ctx.fillText(`PAY $${space.amount.toLocaleString()}`, cx, 286);
-
-    ctx.fillStyle = theme.palette.textSecondary;
-    ctx.font = `bold 16px ${theme.fonts.sans}`;
-    ctx.fillText("Paid directly to the Bank.", cx, 368);
-  } else if (space.kind === "chance") {
-    const card = options?.chanceCardId ? CHANCE_CARDS[options.chanceCardId] : undefined;
-    if (card) {
-      ctx.fillStyle = accent;
-      ctx.font = `900 22px ${theme.fonts.display}`;
-      ctx.fillText("CHANCE CARD DRAWN", cx, 94);
-
-      ctx.fillStyle = theme.palette.textPrimary;
-      ctx.font = `900 38px ${theme.fonts.display}`;
-      drawWrappedText(ctx, card.title, cx, 174, W - 96, 44);
-
-      roundedRectPath(ctx, 56, 238, W - 112, 134, theme.id === "modern" ? 14 : 4);
-      ctx.fillStyle = theme.palette.chanceBg;
-      ctx.fill();
-      ctx.fillStyle = theme.palette.textPrimary;
-      ctx.font = `bold 20px ${theme.fonts.sans}`;
-      drawWrappedText(ctx, card.description, cx, 305, W - 148, 28);
-    } else {
-      drawChanceCardGraphic(ctx, cx - 94, 62, 188, 250, theme, "CHANCE", "?");
-      ctx.fillStyle = theme.palette.textSecondary;
-      ctx.font = `bold 18px ${theme.fonts.sans}`;
-      ctx.fillText("Draw the top card from the 20-card Chance deck.", cx, 366);
-    }
+    drawBodyCopy(ctx, theme, "Paid directly to the Bank.", cx, 330, W - 120, 34, {
+      maxSize: 21,
+      minSize: 17,
+      weight: 500,
+      alias: theme.fonts.sansMedium,
+      color: p.paperMuted,
+    });
   }
 
-  ctx.fillStyle = theme.palette.textMuted;
-  ctx.font = `bold 12px ${theme.fonts.display}`;
-  ctx.fillText(`MONOPOLYMON · ${theme.displayName.toUpperCase()} EDITION`, cx, H - 38);
+  drawEditionFooter(ctx, theme, cx, CARD_FOOTER_Y);
+}
+
+/**
+ * Renders a crisp wide banner PNG showing the player's dice roll (+ Speed Die if active).
+ * Paper slip in both themes; kept for tests/previews and the asset sheet.
+ */
+export function renderDiceRollPng(
+  themeOrId: BoardTheme | BoardThemeId,
+  roll: DiceRoll,
+  rollerName?: string,
+): Buffer {
+  ensureFontsRegistered();
+  const theme = typeof themeOrId === "string" ? getBoardTheme(themeOrId) : themeOrId;
+  const W = 680;
+  const H = 220;
+  const p = theme.palette;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext("2d");
+
+  drawPaperShell(ctx, theme, W, H, { seed: 321, grainDensity: 700 });
+
+  const diceSize = 112;
+  const gap = 24;
+  const count = roll.speedDie ? 3 : 2;
+  const diceTotalW = count * diceSize + (count - 1) * gap;
+  const startX = 44;
+  const dy = (H - diceSize) / 2 + 4;
+
+  drawDieFace(ctx, startX, dy, diceSize, roll.die1, theme);
+  drawDieFace(ctx, startX + diceSize + gap, dy, diceSize, roll.die2, theme);
+  if (roll.speedDie) {
+    drawSpeedDieFace(ctx, startX + 2 * (diceSize + gap), dy, diceSize, roll.speedDie, theme);
+  }
+
+  const textX = startX + diceTotalW + 28;
+  const textW = W - textX - 28;
+  const textCx = textX + textW / 2;
+
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  if (rollerName) {
+    ctx.fillStyle = p.paperMuted;
+    ctx.font = `700 18px ${theme.fonts.sansBold}`;
+    ctx.fillText(rollerName.toUpperCase(), textCx, H / 2 - 48);
+  }
+
+  ctx.fillStyle = p.paperInk;
+  const size = 64;
+  ctx.font = `700 ${size}px ${theme.fonts.monoBold}`;
+  ctx.fillText(String(roll.total), textCx, H / 2 + 6);
+
+  const badge = roll.isTriple
+    ? "TRIPLE!"
+    : roll.isDoubles
+      ? "DOUBLES!"
+      : roll.speedDie === "bus"
+        ? "BUS CHOICE"
+        : roll.speedDie === "m1"
+          ? "MR. MONOPOLY"
+          : "TOTAL";
+  ctx.fillStyle = roll.isTriple || roll.isDoubles ? p.cardGo : p.cardChance;
+  ctx.font = `700 18px ${theme.fonts.sansBold}`;
+  ctx.fillText(badge, textCx, H / 2 + 56);
+  ctx.restore();
+
+  return encodePng(canvas);
 }

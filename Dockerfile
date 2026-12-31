@@ -10,16 +10,12 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN npm run build
 
-# Stage 2: Minimal runtime with system fonts for @napi-rs/canvas
+# Stage 2: Minimal runtime (rendering uses the OFL font files bundled in assets/fonts)
 FROM node:22-slim AS runtime
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
-    fontconfig \
-    fonts-dejavu-core \
-    fonts-liberation \
-  && fc-cache -fv \
   && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production
@@ -29,6 +25,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
+# Bundled OFL fonts (Bitter, Archivo, Barlow Condensed, IBM Plex Mono) used by src/render.
+COPY assets/fonts ./assets/fonts
 
 # Persistent store directory (mount a Railway Volume at /app/data).
 # The container runs as the image's non-root `node` user (UID 1000), so the
